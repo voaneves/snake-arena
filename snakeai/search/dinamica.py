@@ -63,8 +63,11 @@ class DinamicaAprendida:
     Diferenças que importam em relação à dinâmica real, e que estão aqui de propósito para
     ficarem visíveis:
 
-    * **Não há terminação.** O modelo não prevê fim de episódio; ele aprende que morrer
-      rende `−1` e segue rolando. É como o MuZero original trata o assunto.
+    * **Não há terminação** — no MuZero do paper. O modelo aprende que morrer rende `−1`
+      e segue rolando, e a árvore atravessa a própria morte colhendo maçãs imaginárias.
+      Medido neste domínio, isso comprime a margem entre morrer e sobreviver de 14,38 para
+      **0,11**. `MuZeroConfig.cabeca_cont` liga uma cabeça que prevê o fim, e então este
+      `done` deixa de ser zeros — é desvio declarado do paper, com marca `+cont` no nome.
     * **Não há máscara dentro da árvore.** A máscara vale na raiz, onde o estado é real. Da
       raiz para baixo o estado é uma abstração aprendida, e não existe "ação ilegal" nela —
       o modelo tem que aprender sozinho que certas ações rendem `−1`.
@@ -78,10 +81,10 @@ class DinamicaAprendida:
         self.fn = fn_dinamica
 
     def passo(self, estados, acoes):
-        novo, recompensa = self.fn(estados, np.asarray(acoes, dtype=np.int32))
+        novo, recompensa, done = self.fn(estados, np.asarray(acoes, dtype=np.int32))
         n = len(acoes)
         mask = np.ones((n, N_ACTIONS), dtype=bool)
-        done = np.zeros(n, dtype=bool)
+        done = np.asarray(done, dtype=bool)
         # a "observação" de um nó interno **é** o estado oculto: a rede de predição lê dele
         return novo, novo, mask, np.asarray(recompensa, dtype=np.float32), done
 

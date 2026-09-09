@@ -21,6 +21,7 @@ from keras import layers
 from ..env.vec_snake import N_ACTIONS, N_CHANNELS
 from .classic import APELIDOS_LEGADOS, TRONCOS_CLASSICOS
 from .heads import distributional_head, dueling_head
+from .nfnet import TRONCOS_NF
 from .resnet import TRONCOS_RESIDUAIS
 
 __all__ = [
@@ -35,7 +36,7 @@ __all__ = [
     "resumo",
 ]
 
-TRONCOS = {**TRONCOS_RESIDUAIS, **TRONCOS_CLASSICOS}
+TRONCOS = {**TRONCOS_RESIDUAIS, **TRONCOS_NF, **TRONCOS_CLASSICOS}
 
 #: A cabeça densa do repositório antigo tinha **3136** unidades. O número não é arbitrário
 #: — é exatamente o achatamento da `cnn_rainbow` num tabuleiro 10×10 (7×7×64), o mesmo
@@ -135,36 +136,72 @@ def build_actor_critic(board_size=10, net="resnet_small", largura_densa=None,
 
 def build_actor_critic_populacao(board_size=10, net="resnet_small", n_politicas=3,
                                  largura_densa=None, n_actions=N_ACTIONS, nome=None,
-                                 canais=N_CHANNELS):
-    """`N` pares (política, valor) sobre um tronco **compartilhado** — o que o LBC consome.
+                                 canais=N_CHANNELS, tronco_compartilhado=True):
+    """`N` pares (política, valor) — o que o LBC consome.
 
     Saída `[logits, valor]` com formas `(lote, N, ações)` e `(lote, N)`: a população
     inteira num forward só. É essa forma que permite ao comportamento do LBC ser uma
-    mistura sobre as `N` políticas sem `N` passadas pela rede.
+    mistura sobre as `N` políticas sem `N` chamadas ao modelo.
 
-    O tronco compartilhado é um **desvio declarado** do paper, que trata cada política como
-    um modelo inteiro e independente (Assumption 1). A razão é o orçamento: o contrato deste
-    repositório dá 5 M passos de ambiente a todos os algoritmos, e três ResNets separadas
-    triplicariam o custo por passo — o LBC entraria na arena competindo com o mesmo
-    orçamento de ambiente e três vezes mais computação, que é a comparação que este
-    repositório existe para não fazer. Ver `docs/LBC.md`.
+    **`tronco_compartilhado` é a Assumption 1 do paper, e virou pergunta empírica.**
 
-    O que se perde é diversidade de **representação**: as três políticas veem as mesmas
-    features. O que se mantém é diversidade de **objetivo** — cada cabeça é treinada com o
-    seu próprio γ e o seu próprio alvo V-trace — e é ela que constrói o espaço de
-    comportamento não-degenerado do §4.1.
+    Com `True` (o padrão histórico), as `N` cabeças penduram num tronco só. O argumento
+    original era orçamento: três ResNets separadas triplicam o custo por passo, e o
+    contrato deste repositório dá 5 M passos de ambiente a todos — o LBC entraria na arena
+    com o mesmo orçamento de ambiente e três vezes mais computação.
+
+    O argumento tinha um furo que só apareceu quando os números chegaram. O contrato iguala
+    passos de **ambiente**, não FLOPs, e é o mesmo contrato sob o qual o AlphaZero e o
+    MuZero gastam dezenas de avaliações de rede por jogada. E a execução compartilhada
+    gastou 1.073 s contra 2.689 s do PPO — sobrava folga, não faltava.
+
+    Enquanto isso, o custo do compartilhamento foi medido e é grande: as três cabeças
+    divergem até **13,7 nats** e brigam pelo mesmo tronco, o KL por atualização sobe, o
+    freio dispara cedo e a execução termina com metade do orçamento de gradiente. Com
+    `False` cada política recebe o seu próprio tronco — que é o que o paper assume — e o
+    conflito deixa de existir por construção. Ver `docs/LBC.md` §2.15.
+
+    O que se perde com `True` é diversidade de **representação**: as `N` políticas veem as
+    mesmas features, então não podem ser estratégias diferentes, só leituras diferentes.
     """
     if int(n_politicas) < 1:
         raise ValueError("a população precisa de pelo menos uma política")
     n_politicas = int(n_politicas)
 
     inp = _entrada(board_size, canais)
-    x, canonico = build_backbone(inp, net)
     largura = LARGURA_DENSA_PADRAO if largura_densa is None else int(largura_densa)
-    espacial = _e_espacial(x)
+
+    if tronco_compartilhado:
+        troncos = None
+        x, canonico = build_backbone(inp, net)
+        espacial = _e_espacial(x)
+    else:
+        # Um tronco por política, sobre a MESMA entrada. Cada um vai dentro de um
+        # `keras.Model` próprio: `build_backbone` nomeia as camadas de forma fixa
+        # (`resnet_tiny_stem_c` e companhia), então construí-lo `N` vezes no mesmo grafo
+        # colide — «The name "..." is used 3 times in the model». O submodelo dá escopo
+        # aos nomes internos e aparece como **uma** operação no grafo de fora, que é
+        # exatamente o que se quer: o tronco da política `i` é uma caixa fechada.
+        # **Cuidado com `variable.path`.** O submodelo dá escopo às *operações* do grafo de
+        # fora, não aos `path` das variáveis: as três cópias do tronco carregam
+        # `resnet_tiny_stem_c/kernel` idêntico, e com três troncos 30 dos 81 `path` se
+        # repetem. Está conferido que isso é inofensivo no que este repositório faz —
+        # `salvar`/`retomar` devolvem a mesma saída e o `export_model` valida o TFLite,
+        # porque o formato `.keras` grava pela estrutura de camadas e não pelo `path`.
+        # Mas quem escrever um diagnóstico que separa tronco de cabeça por
+        # `v.path.startswith(...)` — como o ensaio do AlphaZero faz — vai pegar as três
+        # cópias de uma vez. Use `model.get_layer(f"tronco{i}_...")` para isso.
+        troncos = []
+        for i in range(n_politicas):
+            ent_i = _entrada(board_size, canais)
+            xi, canonico = build_backbone(ent_i, net)
+            sub = keras.Model(ent_i, xi, name=f"tronco{i}_{canonico}")
+            troncos.append(sub(inp))
+        espacial = _e_espacial(troncos[0])
 
     logits_por_politica, valores_por_politica = [], []
     for i in range(n_politicas):
+        x = troncos[i] if troncos is not None else x
         if espacial:
             p = layers.Conv2D(4, 1, use_bias=False, name=f"pi{i}_c")(x)
             p = layers.GroupNormalization(groups=2, name=f"pi{i}_n")(p)

@@ -142,7 +142,7 @@ junto no registro, para quem quiser a leitura antiga.
 <a name="algoritmos"></a>
 ## Algoritmos
 
-**Doze algoritmos**, todos reimplementados em **Keras 3**, sobre o mesmo ambiente, o mesmo
+**Quatorze algoritmos**, todos reimplementados em **Keras 3**, sobre o mesmo ambiente, o mesmo
 orçamento e a mesma API de agente. A bibliografia completa — cada peça, cada componente e o
 teste que prova que a implementação faz o que o paper diz — está em
 [`docs/REFERENCIAS.md`](docs/REFERENCIAS.md).
@@ -158,9 +158,11 @@ teste que prova que a implementação faz o que o paper diz — está em
 | **MuZero** — a mesma busca, sobre um modelo aprendido | [📎](https://arxiv.org/abs/1911.08265) | `07_muzero.ipynb` | novo | ✅ implementado; herdou os consertos do §2.27–§2.29 (o `MCTS` é o mesmo objeto, os defeitos eram os mesmos) e ganhou a coluna **com busca** |
 | **ACKTR** — A2C com gradiente natural via K-FAC e região de confiança | [📎](https://arxiv.org/abs/1708.05144) | `08_acktr.ipynb` | 4 notebooks quebrados | ✅ K-FAC em Keras 3, região **calibrada** por padrão, 19 testes de curvatura |
 | **ACEKTR** — ACKTR com EK-FAC: a base do K-FAC, os autovalores **medidos** | [📎](https://arxiv.org/abs/1806.03884) | `12_acektr.ipynb` | novo | ✅ implementado, 21 testes; com a medição desligada é **bit a bit** o ACKTR |
+| **ASINGD** — ACKTR com SINGD: gradiente natural **sem inverter nada**, no espaço de Lie das matrizes de precisão | [📎](https://arxiv.org/abs/2312.05705) | `14_asingd.ipynb` | novo | ✅ implementado, 20 testes; guarda os fatores da inversa (`K Kᵀ ≈ A⁻¹`, `C Cᵀ ≈ G⁻¹`) e os move por multiplicação e subtração — sem Cholesky, sem `eigh`, com `inv_every=1`. Estruturas densa, diagonal (memória de primeira ordem) e triangular; `singd_mode="ikfac"` recupera o K-FAC amortecido a menos de `O(β₁²)` (Teorema 1). Ver [`docs/SINGD.md`](docs/SINGD.md) |
 | **DreamerV3** — modelo do mundo, ator treinado no sonho | [📎](https://arxiv.org/abs/2301.04104) | `09_dreamerv3.ipynb` | novo | ✅ RSSM categórico, symlog, two-hot, 28 testes |
 | **LBC** — controle de comportamento aprendido: mistura de Boltzmann sobre uma população, V-trace, seleção por bandit | [📎](https://arxiv.org/abs/2305.05239) | `10_lbc.ipynb` | novo | ✅ implementado, 48 testes (agente + meta-controlador) |
 | **SOAP** — opções discretas com crença para a frente, vantagem de opção propagada | [📎](https://arxiv.org/abs/2407.18913) | `11_soap.ipynb` | novo | ✅ implementado, 24 testes; com `n_opcoes=1` **é** o PPO, e o teste prova |
+| **MEME** — o Agent57 com sete consertos: bootstrap online com região de confiança, Soft Watkins Q(λ), normalização do erro de TD, mistura cruzada, tronco sem normalização, perda combinada e destilação de política | [📎](https://arxiv.org/abs/2209.07550) | `13_meme.ipynb` | novo | ✅ implementado, 66 testes; arquitetura do Apêndice B inteira — tronco NFNet, as seis features não-visuais, núcleo LSTM e cabeças com `N` conjuntos —, família de 16 políticas `(β_j, γ_j)`, bandit UCB descontado, NGU (episódica + RND) e replay de sequências priorizadas com estado guardado. É o único que roda o tronco dele no braço principal; os desvios estão em [`docs/MEME.md`](docs/MEME.md) §7 |
 | ↳ **ACKTR sem calibrar** — `kl_max` volta a ser alvo nominal | — | `98_acktr_ablacoes.ipynb` (braço `kl_do_paper`) | — | ✅ braço de controle: a mesma semente deu 83,91 e 64,53 em hardwares diferentes |
 | ↳ **Rainbow com a janela de 3** — o `n_steps` canônico do paper | — | `94_rainbow_nstep3.ipynb` | — | ✅ braço de controle: **0,57 contra 65,43**, e 100% dos episódios terminando por fome |
 | ↳ **PPO com o orçamento antigo** — ~2.400 atualizações em vez de ~38.300 | — | `96_ppo_orcamento_esparso.ipynb` | — | ✅ braço de controle da ablação de orçamento |
@@ -169,6 +171,7 @@ teste que prova que a implementação faz o que o paper diz — está em
 | ↳ **AlphaZero — quanto cada conserto valeu** | — | `93_alphazero_ablacoes.ipynb` | — | 🔬 17 braços que **removem** um conserto do padrão, um por vez, como o `98` faz com o `08`. Três deles removem um mecanismo inteiro (§2.27, §2.28, §2.29) e respondem a pergunta em três execuções; `sem_correcoes` reproduz o agente anterior. Comparar com `06_alphazero` na mesma semente |
 | ↳ **ACKTR — de onde vem o estouro da região de confiança** | — | `98_acktr_ablacoes.ipynb` | — | 🔬 **Resolvido, e a atribuição original estava certa**: as 5 execuções gravadas cobrem 46× de faixa de alvo e dão inclinação log–log de **0,58** — a região de confiança responde, com ganho sublinear de 6×–33×, que é a assinatura da Fisher subestimada. `tools/diag_acktr_kl.py --dos-registros` |
 | ↳ **MuZero — a oscilação e o peso do desenrolar** | — | `92_muzero_ablacoes.ipynb` | — | 🔬 10 braços que **acrescentam** ao padrão, ao contrário do `93`. `unroll5/seed0` terminou em 49,26 com o melhor em 66,05 e a busca estável em 58–60: o professor está bom, o aluno oscila. A hipótese principal é `normaliza_unroll` (§2.31) — sem ela o passo 0 vale 14,5% da perda de política. Comparar com `07_muzero` na mesma semente |
+| ↳ **DreamerV3 — o que sobrou do paper** | — | `91_dreamerv3_ablacoes.ipynb` | — | 🔬 6 braços que **acrescentam** fidelidade ao padrão, como o `92`. Os seis desvios achados contra a implementação de referência levaram a curva de **36,98 para 64,37**; sobraram quatro itens do paper e dois eixos de orçamento. `clip1000` é o único com medida direta: a norma global do gradiente do modelo do mundo fica em **384** contra um limite de **100**, e 100% dos passos batem ([§7.1](docs/DREAMERV3.md)). Comparar com `09_dreamerv3` na mesma semente |
 | ↳ **LBC — a população vale o que custa?** | — | `90_lbc_populacao.ipynb` | — | 🔬 5 braços sobre o eixo de `H`. A execução anterior reduziu `H` ao γ e a população não ficou diversa: as três políticas concordavam no argmax em 31,8% dos estados — o acaso com três ações — e o bandit escolheu "use só π1" em 96% do treino ([§2.12](docs/LBC.md)). Com o `RS` de volta, `H_shaping` testa se o problema era o eixo e não a ideia |
 | ↳ **LBC — a bala de ouro** | — | `89_lbc_bala_de_ouro.ipynb` | — | 🔬 braço único: o alvo do LBC passa a ser a política **paciente** (`indice_alvo=2`, γ = 0,999), com shaping de 0,25 durando 80% do orçamento para que paciência não vire fome, e entropia alvo de 0,05 para permitir determinismo no fim de jogo. É a aposta de fechar o tabuleiro, e o controle dela é o `90` na mesma semente |
 | ↳ **eixo de otimizadores** (primeira ordem) | — | `99_ablacoes.ipynb` | — | ✅ Adam, AdamW, RMSprop, Lion e SGD como ablação medida |
@@ -286,7 +289,7 @@ numericamente, então a diferença entre as duas curvas é atribuível às opç�
 Os quatro sintomas de colapso — o modo de falha clássico dos métodos de opções — estão
 instrumentados no registro e explicados em [`docs/SOAP.md`](docs/SOAP.md).
 
-**Sobre o LBC.** É o único dos doze em que a **exploração é medida em vez de agendada**, e
+**Sobre o LBC.** Ele e o MEME são os dois únicos em que a **exploração é medida em vez de agendada**, e
 por isso ele responde uma pergunta que este repositório vinha empurrando: os agendamentos
 lineares — o ε do DQN, o coeficiente de entropia do PPO, o σ da `NoisyDense` — foram
 escolhidos antes de o treino começar e nunca olharam para o resultado. O LBC troca a reta
@@ -373,7 +376,7 @@ Cabeças `dueling`, `noisy` e `c51` encaixam em qualquer tronco. O notebook
 medida, não folclore.
 
 O tronco é metade da conta: a **cabeça** é que decide o tamanho final, e ele varia **21×**
-entre os doze notebooks — de 180.464 parâmetros nos seis do núcleo actor-critic a 3.729.290
+entre os quatorze notebooks — de 180.464 parâmetros nos sete do núcleo actor-critic a 3.729.290
 no DreamerV3, cujo modelo do mundo é quase tudo o que ele treina. A arena iguala passos de ambiente e **não** iguala isso,
 então a tabela por notebook está declarada em
 [`docs/COMPARABILITY.md`](docs/COMPARABILITY.md), computada dos próprios construtores —
@@ -414,6 +417,7 @@ usa.
 | ACEKTR · `resnet_small` | 3 | **80,02** | 80,38 | — | ±7,71 | 0,3 | 49,8% |
 | ACKTR · `resnet_small` | 3 | **78,13** | 85,84 | — | ±19,11 | 0,5 | 60,7% |
 | ACER · `resnet_small` | 3 | **77,84** | 85,77 | — | ±14,53 | 1,4 | 13,0% |
+| ASINGD · `resnet_small` | 3 | **74,06** | 74,41 | — | ±15,76 | 0,6 | 11,1% |
 | A2C · `resnet_small` | 3 | **69,61** | 72,94 | — | ±7,72 | 0,3 | 2,2% |
 | Rainbow · `completo` | 3 | **65,43** | 70,51 | — | ±27,01 | 4,0 | 12,0% |
 | MuZero · `unroll5` | 1 | **49,26** | 66,05 | — | — | 6,8 | 0,1% |
@@ -421,8 +425,9 @@ usa.
 | LBC · `resnet_small` | 1 | **38,82** | 38,82 | — | — | 0,2 | 0,0% |
 | _piso aleatório_ | — | 1,21 | — | — | — | — | 0% |
 
-Score perfeito no 10×10 é **97**. Um dos doze algoritmos ainda não tem nenhuma semente na
-régua atual: o **DreamerV3**, que nunca rodou. O **LBC** já tem — a execução corrigida
+Score perfeito no 10×10 é **97**. Dez dos quatorze algoritmos já têm as três sementes na
+régua atual; o **DreamerV3** (36,98) e o **MEME** (12,88) entraram com uma e duas sementes e
+por isso ficam fora do recorte acima. O **LBC** já tem — a execução corrigida
 (38,82) e três braços de ablação —, mas ainda em uma semente cada, e a primeira execução,
 a que falhou, continua arquivada fora da arena
 (`runs/lbc/resnet_small_antes_das_correcoes/`, `comparable=False`). O **ACEKTR** foi de uma
@@ -497,6 +502,7 @@ declara qual é qual.
 | [`docs/BUSCA_DEGENERADA.md`](docs/BUSCA_DEGENERADA.md) | por que o PUCT do AlphaZero colapsa quando o valor aprendido é positivo, e os dois consertos |
 | [`docs/LBC.md`](docs/LBC.md) | o LBC: as três peças, os desvios declarados em relação ao paper (um deles **revogado** na §2.2, quando a medição mostrou que o argumento estava errado), as três autópsias (§2.10, §2.11 e §2.13), a medição da população (§2.12) e o que olhar no log |
 | [`docs/SOAP.md`](docs/SOAP.md) | o SOAP: por que opções num jogo que parece markoviano, o controle de uma opção, e como detectar colapso |
+| [`docs/DREAMERV3.md`](docs/DREAMERV3.md) | o DreamerV3, duas execuções: a autópsia da que fechou em **36,98** (o número mais baixo da arena), os seis desvios medidos contra a implementação de referência em TF/Keras (`sven1977/dreamer_v3`), o item da §2.10 que **não** era bug, e o que corrigi-los deu — **64,37**, com a curva subindo 10,3 pontos no último milhão. A §7 é a auditoria do que ainda falta do paper, com a norma do gradiente do modelo do mundo medida em **384** contra um limite de 100 |
 | [`docs/EKFAC.md`](docs/EKFAC.md) | o EK-FAC: o que exatamente ele corrige no K-FAC, o controle bit a bit, e a previsão sobre a região de confiança do ACKTR |
 | [`docs/PROCEDENCIA.md`](docs/PROCEDENCIA.md) | qual código produziu cada execução, e como auditar isso em dois comandos |
 | [`docs/COMPARABILITY.md`](docs/COMPARABILITY.md) | o contrato: o que uma curva precisa cumprir para competir, e o que cada agente tem além da rede pura |
@@ -526,10 +532,11 @@ snake-arena/
 ├── snakeai/                  # o pacote — fonte única de verdade
 │   ├── env/                  # VecSnake, renderização em GIF
 │   ├── nets/                 # troncos (cnn2/3/4, resnet) + cabeças + registry
-│   ├── agents/               # os 12 agentes, sobre a base comum de `base.py`
+│   ├── agents/               # os 14 agentes, sobre a base comum de `base.py`
 │   ├── memory/               # replay uniforme, PER com sum-tree, trajetórias, sequências
 │   ├── search/               # MCTS e a dinâmica exposta, para AlphaZero e MuZero
-│   ├── kfac.py               # K-FAC e EK-FAC — a curvatura do ACKTR e do ACEKTR
+│   ├── kfac.py               # K-FAC, EK-FAC e SINGD — a curvatura do ACKTR, do ACEKTR
+│   │                         #   e do ASINGD (este sem inverter nada)
 │   ├── bandit.py             # UCB não-estacionário — o meta-controlador do LBC
 │   ├── otimizadores.py       # o eixo de otimizador: adam, adamw, rmsprop, lion, sgd
 │   ├── eval.py               # evaluate, verdict, piso aleatório, filtro de segurança
@@ -538,7 +545,7 @@ snake-arena/
 │   ├── arena.py              # `python -m snakeai.arena --all`
 │   ├── plot.py               # o gráfico comparativo
 │   └── export.py             # .keras + TFLite + medição de latência
-├── notebooks/                # um .ipynb por algoritmo (12) + as 5 ablações
+├── notebooks/                # um .ipynb por algoritmo (14) + as ablações
 ├── docs/                     # o contrato, as ablações medidas e a bibliografia
 ├── tools/                    # gerador de notebooks, figuras e diagnósticos
 ├── runs/                     # history.json de cada execução (versionado)
@@ -636,6 +643,8 @@ sozinha.
 | LBC — comportamento aprendido | [![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/voaneves/snake-arena/blob/main/notebooks/10_lbc.ipynb) | [![Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/voaneves/snake-arena/blob/main/notebooks/10_lbc.ipynb) |
 | SOAP — opções discretas | [![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/voaneves/snake-arena/blob/main/notebooks/11_soap.ipynb) | [![Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/voaneves/snake-arena/blob/main/notebooks/11_soap.ipynb) |
 | ACEKTR — EK-FAC | [![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/voaneves/snake-arena/blob/main/notebooks/12_acektr.ipynb) | [![Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/voaneves/snake-arena/blob/main/notebooks/12_acektr.ipynb) |
+| MEME — Agent57 200x mais rápido | [![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/voaneves/snake-arena/blob/main/notebooks/13_meme.ipynb) | [![Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/voaneves/snake-arena/blob/main/notebooks/13_meme.ipynb) |
+| ASINGD — SINGD, sem inversão | [![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/voaneves/snake-arena/blob/main/notebooks/14_asingd.ipynb) | [![Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/voaneves/snake-arena/blob/main/notebooks/14_asingd.ipynb) |
 | LBC — a bala de ouro | [![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/voaneves/snake-arena/blob/main/notebooks/89_lbc_bala_de_ouro.ipynb) | [![Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/voaneves/snake-arena/blob/main/notebooks/89_lbc_bala_de_ouro.ipynb) |
 | LBC — a população (ablações) | [![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/voaneves/snake-arena/blob/main/notebooks/90_lbc_populacao.ipynb) | [![Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/voaneves/snake-arena/blob/main/notebooks/90_lbc_populacao.ipynb) |
 | Rainbow — janela de 3 do paper | [![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/voaneves/snake-arena/blob/main/notebooks/94_rainbow_nstep3.ipynb) | [![Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/voaneves/snake-arena/blob/main/notebooks/94_rainbow_nstep3.ipynb) |
@@ -645,6 +654,7 @@ sozinha.
 | AlphaZero — as ablações | [![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/voaneves/snake-arena/blob/main/notebooks/93_alphazero_ablacoes.ipynb) | [![Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/voaneves/snake-arena/blob/main/notebooks/93_alphazero_ablacoes.ipynb) |
 | ACKTR — as ablações | [![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/voaneves/snake-arena/blob/main/notebooks/98_acktr_ablacoes.ipynb) | [![Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/voaneves/snake-arena/blob/main/notebooks/98_acktr_ablacoes.ipynb) |
 | MuZero — as ablações | [![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/voaneves/snake-arena/blob/main/notebooks/92_muzero_ablacoes.ipynb) | [![Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/voaneves/snake-arena/blob/main/notebooks/92_muzero_ablacoes.ipynb) |
+| DreamerV3 — as ablações | [![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/voaneves/snake-arena/blob/main/notebooks/91_dreamerv3_ablacoes.ipynb) | [![Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/voaneves/snake-arena/blob/main/notebooks/91_dreamerv3_ablacoes.ipynb) |
 | Ablações — rede e otimizador | [![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/voaneves/snake-arena/blob/main/notebooks/99_ablacoes.ipynb) | [![Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/voaneves/snake-arena/blob/main/notebooks/99_ablacoes.ipynb) |
 
 O que todo notebook garante, por construção:
@@ -680,10 +690,31 @@ portanto, parte do projeto e não um detalhe de conveniência:
 | **local** | o diretório de trabalho | como sempre |
 
 O caminho do Drive é o padrão do Colab e não há como o repositório oferecer um link pronto: a
-pasta é da sua conta. O que dá para publicar são os **resultados** — o `history.json`, a
-curva e os GIFs de cada execução vão para `runs/<algo>/<variante>/seed<N>/`, e essa pasta é
-autossuficiente. Baixe-a do Drive ou da saída do Kaggle, coloque em `runs/` e rode
-`python -m snakeai.arena --all`.
+pasta é da sua conta. O que dá para publicar são os **resultados**, e eles moram todos num
+lugar só:
+
+```
+runs/<algo>/<variante>/seed<N>/
+├── README.md              o model card: o número, o inventário, como conferir, o que falta
+├── history.json           curva, config, `final`, `melhor`, procedência
+├── curva.png
+├── episodio_s{7,21,42}.gif
+├── modelos/{last,best}.{keras,npz,json}    pesos, redes extras, estado do treino
+│                                           (o `.npz` carrega o estado dos otimizadores)
+└── export/{last,best}/    `.tflite` fp16/int8 + `relatorio.json` com a paridade de ação
+```
+
+Essa pasta é autossuficiente por construção: baixe-a do Drive ou da saída do Kaggle,
+coloque em `runs/` e ela responde às três perguntas que se fazem a um resultado —
+
+```bash
+python -m snakeai.arena --all                              # ele entra na comparação?
+python tools/reavaliar.py runs/ppo/resnet_small/seed0      # o número confere?
+```
+
+— e a terceira, *dá para continuar daqui?*, está respondida no `README.md` da própria pasta,
+com o que volta e o que **não** volta ao retomar. O contrato completo dessa pasta está em
+[`docs/COMPARABILITY.md`](docs/COMPARABILITY.md).
 
 <a name="arquivos"></a>
 ### O que entra no git, e o que não entra
@@ -692,10 +723,12 @@ A regra está no `.gitignore`, e a linha divisória é **peso contra evidência*
 
 | | vai para o git | por quê |
 |---|---|---|
-| `history.json`, `curva.png` | **sim** | é o registro — é o que a arena lê e o que sustenta qualquer número publicado |
+| `history.json`, `curva.png`, `README.md` | **sim** | é o registro — é o que a arena lê e o que sustenta qualquer número publicado. O `README.md` é o *model card* da execução, gerado por `snakeai.record.model_card` |
 | `episodio_s*.gif` | **sim** | ~240 KB cada, 26 MB na arena inteira, e é o único artefato que mostra *como* o agente perde: morrer preso no próprio corpo e morrer de fome dão a mesma linha na curva |
-| `modelos/*.keras`, `*.npz` | **não** | 83 MB hoje, >100 MB na arena completa. Ficam no disco, que é o que `retomar()` e a exportação precisam, e são publicados por *Release* |
-| `checkpoints/`, `export/` | **não** | intermediários, sobrescritos pela execução seguinte |
+| `export/**/relatorio.json` | **sim** | 1 KB, e é a única evidência de que o `.tflite` escolhe a mesma ação que o `.keras` |
+| `modelos/*.keras`, `*.npz`, `*.json` | **não** | 83 MB hoje, >100 MB na arena completa. Ficam no disco, que é o que `retomar()` e a exportação precisam, e são publicados por *Release* |
+| `export/**/*.tflite` | **não** | mesma conta dos pesos: são derivados deles, e entram no *Release* junto |
+| `/checkpoints/` na raiz | **não** | intermediário de trabalho, sobrescrito pela execução seguinte |
 
 O motivo de os pesos saírem é o mesmo de sempre: **binário em git nunca some do histórico** —
 cada re-execução deixa mais uma cópia lá para sempre. Um *Release* é feito para binário, não
@@ -756,7 +789,7 @@ diferentes quebra num caso e devolve número de acaso nos outros dois. Ver
 <a name="referencias"></a>
 ## Referências
 
-Doze algoritmos, mais as peças que os compõem, mais o que sustenta o ambiente e o protocolo.
+Quatorze algoritmos, mais as peças que os compõem, mais o que sustenta o ambiente e o protocolo.
 A lista completa — com o identificador arXiv conferido um a um contra o título e os autores,
 o arquivo que implementa cada peça, e o teste que prova que a implementação faz o que o paper
 diz — está em **[`docs/REFERENCIAS.md`](docs/REFERENCIAS.md)**.
@@ -788,7 +821,9 @@ acima e a bibliografia divirjam.
 - [x] **11** — LBC: exploração **selecionada** em vez de agendada, com V-trace e bandit
 - [x] **12** — SOAP: opções discretas para a observação que não é markoviana
 - [x] **13** — ACEKTR: EK-FAC, os autovalores medidos em vez de fatorados
-- [ ] **14** — **Treinar de verdade**: 3 sementes × orçamento oficial, para os doze
+- [x] **13b** — MEME: o Agent57 com os sete consertos do *Human-level Atari 200x faster*
+- [x] **13c** — ASINGD: SINGD, o gradiente natural que não inverte matriz nenhuma
+- [ ] **14** — **Treinar de verdade**: 3 sementes × orçamento oficial, para os quatorze
 - [ ] **15** — Modelos exportados, `MODELS.md`, integração com o leaderboard humano
 - [ ] **16** — Verificação final: reprodutibilidade, paridade `.keras` × TFLite, CI
 

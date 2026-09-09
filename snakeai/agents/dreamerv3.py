@@ -31,8 +31,10 @@ direções: 0,5 para aproximar o prior do posterior (o modelo aprende a prever) 
 aproximar o posterior do prior (o encoder não guarda detalhe irrelevante). Um peso só nas
 duas direções faz o posterior colapsar no prior e o modelo virar constante.
 
-**Free bits.** A KL só entra na perda acima de 1 nat. Sem isso o termo de KL domina no
-começo, quando reconstruir ainda é difícil, e o latente colapsa antes de aprender nada.
+**Free bits.** A KL só entra na perda acima de 1 nat — **elemento a elemento**, e não na
+média. Sem isso o termo de KL domina no começo, quando reconstruir ainda é difícil, e o
+latente colapsa antes de aprender nada; e clipando a média o piso simplesmente não morde,
+porque basta um punhado de elementos acima de 1 nat para carregar a média inteira.
 
 **Normalização do retorno por percentis.** A escala do retorno em Snake muda de ~1 para ~50
 ao longo do treino. O ator divide a vantagem por `percentil(95) − percentil(5)` do retorno,
@@ -42,9 +44,15 @@ com média móvel — não pela variância, que é sensível a cauda. É o que f
 Custo
 -----
 É o mais caro dos nove por passo de ambiente: cada passo de treino desenrola o RSSM `T`
-vezes e imagina `H` vezes. O `iterate()` reporta `train_ratio` — passos de gradiente por
+vezes e imagina `H` vezes. O `iterate()` reporta `train_ratio` — transições revisitadas por
 passo de ambiente — porque essa é a variável que decide se o Dreamer está sendo eficiente
 em dados ou só devagar.
+
+A primeira execução de 5 M respondeu essa pergunta: com `train_ratio = 4` o agente fechou em
+**36,98**, e a curva de avaliação subia em linha reta até o último ponto (33,9 → 36,4 →
+36,98). Uma curva que não dobra no fim do orçamento não terminou de aprender — ficou sem
+atualizações. A autópsia inteira, com os seis desvios do canônico que ela encontrou, está em
+`docs/DREAMERV3.md`.
 """
 
 from __future__ import annotations
@@ -60,13 +68,14 @@ import numpy as np
 import tensorflow as tf
 
 from ..env.vec_snake import N_ACTIONS, N_CHANNELS, VecSnake
-from ..eval import MASK_NEG
 from ..memory.sequencia import SequenceBuffer
 from ..nets.dreamer import (PRESETS_DREAMER, CelulaRecorrente, amostra_straight_through,
                             bins_simetricos, build_ator, build_cabeca_mascara,
                             build_cabecas, build_critico, build_decoder, build_encoder,
+                            build_entrada_gru,
                             build_rssm_post, build_rssm_prior, de_two_hot,
-                            erro_de_reconstrucao, symexp, symlog, two_hot, unimix)
+                            erro_de_reconstrucao, symexp, symlog, two_hot, unimix,
+                            unimix_acoes)
 from ..otimizadores import cria_otimizador
 from .base import AgentBase, BaseConfig
 
@@ -128,26 +137,43 @@ class PoliticaRecorrente:
             tf.convert_to_tensor(self.first),
             tf.convert_to_tensor(obs, tf.float32), tf.convert_to_tensor(mask))
         self.h, self.z, self.first = h, z, np.zeros(self.n, bool)
-        logits = self.ag.ator(tf.concat([h, z], axis=-1), training=False)
-        return tf.where(tf.convert_to_tensor(mask), logits,
-                        tf.fill(tf.shape(logits), MASK_NEG)).numpy()
+        # o mesmo `unimix_acoes` da coleta e do sonho: a mistura é uniforme sobre as ações
+        # legais, então ela **não** muda o `argmax` e o número da avaliação gulosa continua
+        # o mesmo — o que muda é que as três políticas do agente passam a ser a mesma função
+        return unimix_acoes(self.ag.ator(tf.concat([h, z], axis=-1), training=False),
+                            tf.convert_to_tensor(mask), self.ag.cfg.unimix).numpy()
 
     def apos_passo(self, acoes, done):
         self.a = np.asarray(acoes, np.int32)
         self.first = np.asarray(done, bool)
 
+    def reiniciar(self):
+        """Esvazia o latente. `snakeai.eval.evaluate` chama isto na entrada.
+
+        `_garante` só zerava o estado quando o **tamanho** do lote mudava, e o veredito roda
+        três avaliações seguidas com o mesmo objeto de política e o mesmo número de
+        ambientes: da segunda em diante, o primeiro episódio começava com `(h, z)` do último
+        episódio da avaliação anterior.
+        """
+        self.n = None
+
 
 @dataclass
 class DreamerV3Config(BaseConfig):
     preset: str = "dreamer_small"
-    num_envs: int = 64
+    #: 256, e não 64. A razão de treino é derivada (ver `train_ratio`), então subir os
+    #: ambientes **não** muda quantas transições cada passo de ambiente compra — muda
+    #: quantas chamadas de modelo a coleta faz para produzir os mesmos 5 M passos, que é
+    #: onde a GPU ficava ociosa (§2.12 do `REVISAO_ALGORITMOS.md`).
+    num_envs: int = 256
 
     #: Sequências por lote e comprimento de cada uma.
     batch_size: int = 16
     seq_len: int = 32
 
-    #: Capacidade da memória, por ambiente.
-    memory_size: int = 8_000
+    #: Capacidade da memória, **por ambiente**. O que importa é o produto: 256 × 2.000 =
+    #: 512 mil transições, exatamente o que 64 × 8.000 dava, e a mesma ~1 GB de RAM.
+    memory_size: int = 2_000
     warmup_steps: int = 20_000
 
     #: **Transições reaproveitadas por passo de ambiente.** É o parâmetro que a literatura
@@ -160,7 +186,14 @@ class DreamerV3Config(BaseConfig):
     #:
     #: O DreamerV3 do paper usa entre 32 e 1024, mas para orçamentos de ~100 mil passos.
     #: Aqui o contrato dá 5 milhões, e razão 4 já são 20 milhões de transições revisitadas.
-    train_ratio: float = 4.0
+    #:
+    #: E ainda assim 4 era pouco demais, o que a execução de 5 M mediu: 39 mil passos de
+    #: gradiente no total, e uma curva de avaliação **linear até o último ponto**
+    #: (33,9 → 36,4 → 36,98). Uma curva que não dobra no fim do orçamento não terminou de
+    #: aprender — ela ficou sem atualizações. Todos os `examples/*.yaml` da implementação
+    #: de referência usam 512 ou 1024; 16 é o que cabe no relógio aqui, e quadruplica os
+    #: passos de gradiente (39 mil → 156 mil). Ver `docs/DREAMERV3.md` §1.
+    train_ratio: float = 16.0
 
     #: Deixe `None` para derivar de `train_ratio`. Fixar aqui é para ablação.
     train_steps: int = None
@@ -190,8 +223,42 @@ class DreamerV3Config(BaseConfig):
     lr_modelo: float = 1e-4
     lr_ator: float = 3e-5
     lr_critico: float = 3e-5
-    optimizer: str = "adamw"
+
+    #: Adam puro, como a referência (`models/world_model.py:124`,
+    #: `models/actor_network.py:60`, `models/critic_network.py:58`). Era `adamw`, cujo
+    #: padrão daqui é `weight_decay=1e-4`: decaimento de peso contínuo sobre uma recorrência
+    #: ao longo de dezenas de milhares de atualizações não é neutro, e não estava declarado
+    #: como desvio em lugar nenhum.
+    optimizer: str = "adam"
+    #: `epsilon` diferente por rede, como na referência: o modelo do mundo tem gradiente
+    #: bem menor que o do ator e do crítico e precisa do denominador menor.
+    eps_modelo: float = 1e-8
+    eps_ator_critico: float = 1e-5
+
+    #: Norma **global**, não por tensor, e vale para o **ator e o crítico**. `clipnorm` do
+    #: Keras corta cada tensor de gradiente separadamente, e 100 por tensor não morde em
+    #: rede nenhuma daqui — o limite estava inativo. A referência usa
+    #: `tf.clip_by_global_norm` (`training/train_one_step.py:82,216-227`) com
+    #: `actor_grad_clip = critic_grad_clip = 100.0` (`run_experiment.py:248-250`).
     max_grad_norm: float = 100.0
+
+    #: O modelo do mundo tem limite **próprio**, e na referência ele é 10× maior:
+    #: `world_model_grad_clip = 1000.0` (`run_experiment.py:246`).
+    #:
+    #: `None` herda `max_grad_norm`, que é o que a execução de 5 M usou — e medido no
+    #: tamanho de lote do contrato a norma global do modelo do mundo fica em **384**
+    #: (mín. 277, máx. 649): **100% dos passos** batem no limite de 100, cada um escalado
+    #: por ~0,26. Com 1000 nenhum bateria. É o braço `clip1000` do
+    #: `91_dreamerv3_ablacoes`, e o único desvio de que se tem medida direta.
+    max_grad_norm_modelo: float = None
+
+    #: `"grupo"` (o que a execução de 5 M usou) ou `"camada"` (a referência). Vale para as
+    #: convoluções do encoder e do decoder; os MLPs já usam LayerNorm nos dois casos.
+    norma: str = "grupo"
+
+    #: `Dense → LayerNorm → SiLU` antes da GRU, como no repositório do Danijar, em vez do
+    #: `Dense` cru. Ver `nets.dreamer.build_entrada_gru`.
+    pre_gru_normalizado: bool = False
 
     net: str = "dreamer_small"
 
@@ -203,6 +270,8 @@ class DreamerV3Config(BaseConfig):
                 f"{sorted(PRESETS_DREAMER)}")
         if self.seq_len < 4:
             raise ValueError("seq_len curto demais para uma recorrência aprender algo")
+        if self.max_grad_norm_modelo is None:
+            self.max_grad_norm_modelo = self.max_grad_norm
         if self.train_steps is None:
             por_iter = self.collect_steps * self.num_envs
             self.train_steps = max(
@@ -224,21 +293,27 @@ class DreamerV3(AgentBase):
         self.dim_estado = self.deter + self.dim_z
         self.bins = bins_simetricos(cfg.n_bins)
 
-        self.encoder = build_encoder(cfg.board_size, d["canais"])
+        self.encoder = build_encoder(cfg.board_size, d["canais"], norma=cfg.norma)
         self.dim_emb = self.encoder.output_shape[-1]
         self.gru = CelulaRecorrente(self.deter, name="gru")
-        self.entrada_gru = keras.layers.Dense(d["largura"], use_bias=False,
-                                              name="gru_in")
+        self.entrada_gru = build_entrada_gru(self.dim_z, d["largura"],
+                                             normalizado=cfg.pre_gru_normalizado)
         self.prior = build_rssm_prior(self.deter, self.grupos, self.classes, d["largura"])
         self.post = build_rssm_post(self.deter, self.dim_emb, self.grupos, self.classes,
                                     d["largura"])
-        self.decoder = build_decoder(self.dim_estado, cfg.board_size, d["canais"])
+        self.decoder = build_decoder(self.dim_estado, cfg.board_size, d["canais"],
+                                     norma=cfg.norma)
         self.cabecas = build_cabecas(self.dim_estado, d["largura"], cfg.n_bins)
         self.mascara = build_cabeca_mascara(self.dim_estado, d["largura"])
         self.ator = build_ator(self.dim_estado, d["largura"])
         self.critico = build_critico(self.dim_estado, d["largura"], cfg.n_bins)
         self.critico_alvo = build_critico(self.dim_estado, d["largura"], cfg.n_bins,
                                          nome="critico_alvo")
+        #: A EMA começa **igual** ao crítico rápido, e não de outro sorteio. É o `init_ema()`
+        #: da referência (`models/critic_network.py:84-91`). Sem ele os dois nascem de
+        #: inicializações independentes e só convergem pela EMA, o que com `d = 0,98` leva
+        #: ~200 atualizações — e é o alvo do regularizador nesse período.
+        self.critico_alvo.set_weights(self.critico.get_weights())
 
         #: `self.model` é o **ator** porque é ele que `snakeai.eval` consome e é ele que o
         #: contrato mede. O resto do Dreamer é maquinaria de treino: um modelo do mundo
@@ -246,11 +321,14 @@ class DreamerV3(AgentBase):
         self.model = self.ator
 
         self.opt_modelo = cria_otimizador(cfg.optimizer, cfg.lr_modelo,
-                                          clipnorm=cfg.max_grad_norm)
+                                          global_clipnorm=cfg.max_grad_norm_modelo,
+                                          epsilon=cfg.eps_modelo)
         self.opt_ator = cria_otimizador(cfg.optimizer, cfg.lr_ator,
-                                        clipnorm=cfg.max_grad_norm)
+                                        global_clipnorm=cfg.max_grad_norm,
+                                        epsilon=cfg.eps_ator_critico)
         self.opt_critico = cria_otimizador(cfg.optimizer, cfg.lr_critico,
-                                          clipnorm=cfg.max_grad_norm)
+                                          global_clipnorm=cfg.max_grad_norm,
+                                          epsilon=cfg.eps_ator_critico)
 
         self.env = VecSnake(cfg.num_envs, cfg.board_size,
                             rng=np.random.default_rng(cfg.seed))
@@ -288,8 +366,7 @@ class DreamerV3(AgentBase):
             manter = 1.0 - tf.cast(primeiro, tf.float32)[:, None]
             h, z = h * manter, z * manter
             acao_onehot = acao_onehot * manter
-        x = self.entrada_gru(tf.concat([z, acao_onehot], axis=-1))
-        return self.gru(x, h)
+        return self.gru(self.entrada_gru([z, acao_onehot]), h)
 
     def _posterior(self, h, obs, seed=None):
         emb = self.encoder(obs)
@@ -329,9 +406,8 @@ class DreamerV3(AgentBase):
         """
         h = self._avanca(h, z, a_ant, primeiro)
         z, _ = self._posterior(h, obs)
-        logits = self.ator(tf.concat([h, z], axis=-1))
-        logits = tf.where(mask, logits, tf.fill(tf.shape(logits), MASK_NEG))
-        return tf.random.categorical(logits, 1)[:, 0], h, z
+        logp = unimix_acoes(self.ator(tf.concat([h, z], axis=-1)), mask, self.cfg.unimix)
+        return tf.random.categorical(logp, 1)[:, 0], h, z
 
     def _escolher(self, obs, mask):
         """Ação amostrada da política, sobre o estado latente atual. Atualiza `(h, z)`."""
@@ -359,9 +435,17 @@ class DreamerV3(AgentBase):
             # por todo estado. O corte da sequência continua sendo feito pelo `primeiro`
             # do passo seguinte, que zera o latente onde o episódio de fato recomeça.
             cont = 1.0 - d.astype(np.float32)
+            trunc = np.zeros(cfg.num_envs, np.float32)
             if info["trunc_idx"].size:
                 cont[info["trunc_idx"]] = 1.0
-            self.memoria.add(obs_ant, acoes, r, cont, primeiro, mask_ant)
+                # A metade que faltava. `cont` protege a cabeça de continuação; a de
+                # **recompensa** continuava recebendo o `−0,5` da fome (`vec_snake.py:307`)
+                # sobre um estado onde o relógio não aparece, e aprendia o único ajuste
+                # possível: um risco negativo constante espalhado por todo estado. `trunc`
+                # marca esses passos e `_perda_modelo` os tira do alvo. Ver §1.1 do
+                # `REVISAO_ALGORITMOS.md` e `docs/DREAMERV3.md` §2.5.
+                trunc[info["trunc_idx"]] = 1.0
+            self.memoria.add(obs_ant, acoes, r, cont, primeiro, mask_ant, trunc)
             self._primeiro = d.copy()
             self.global_step += cfg.num_envs
             scores.extend(info["scores"].tolist())
@@ -419,8 +503,14 @@ class DreamerV3(AgentBase):
         r_lg, c_lg = self.cabecas([plano, a_1h])
         m_lg = self.mascara(plano)
         alvo_r = two_hot(symlog(tf.reshape(lote["rew"], [-1])), self.bins)
-        p_rec = tf.reduce_mean(
-            tf.nn.softmax_cross_entropy_with_logits(alvo_r, r_lg))
+        # Os passos truncados por fome saem do alvo: o `−0,5` deles tem uma causa que a
+        # observação não carrega (ver `collect`), e treinar a cabeça neles é pedir que ela
+        # invente um risco constante. Peso, e não remoção, porque a forma do lote é fixa
+        # dentro do grafo.
+        peso_r = 1.0 - tf.reshape(lote["trunc"], [-1])
+        p_rec = tf.reduce_sum(
+            peso_r * tf.nn.softmax_cross_entropy_with_logits(alvo_r, r_lg)
+        ) / tf.maximum(tf.reduce_sum(peso_r), 1.0)
         p_cont = tf.reduce_mean(tf.nn.sigmoid_cross_entropy_with_logits(
             tf.reshape(lote["cont"], [-1, 1]), c_lg))
         p_mask = tf.reduce_mean(tf.nn.sigmoid_cross_entropy_with_logits(
@@ -428,10 +518,18 @@ class DreamerV3(AgentBase):
 
         # KL balanceada, com free bits. Cada direção tem seu próprio `stop_gradient`:
         # é isso que faz "aprender a prever" e "não guardar lixo" serem dois termos.
-        kl_dyn = tf.maximum(cfg.kl_free, tf.reduce_mean(
-            self._kl(tf.stop_gradient(lg_q), lg_p)))
-        kl_rep = tf.maximum(cfg.kl_free, tf.reduce_mean(
-            self._kl(lg_q, tf.stop_gradient(lg_p))))
+        #
+        # O `maximum` vem **antes** da média, elemento a elemento, como em
+        # `losses/world_model_losses.py:118-146` da referência. Clipar a média fazia duas
+        # coisas erradas de uma vez: enquanto a média está acima de 1 nat o clipping não
+        # morde em elemento nenhum — e a execução de 5 M ficou entre 5 e 8 nats o tempo
+        # todo, ou seja, os free bits estavam **desligados na prática** — e, quando a média
+        # cruzasse 1, o termo sumiria de uma vez para todos, em vez de sumir onde já
+        # convergiu. Bang-bang no lugar de um piso.
+        kl_dyn = tf.reduce_mean(tf.maximum(
+            cfg.kl_free, self._kl(tf.stop_gradient(lg_q), lg_p)))
+        kl_rep = tf.reduce_mean(tf.maximum(
+            cfg.kl_free, self._kl(lg_q, tf.stop_gradient(lg_p))))
 
         perda = (p_recon + p_rec + p_cont + p_mask
                  + cfg.kl_dyn * kl_dyn + cfg.kl_rep * kl_rep)
@@ -465,10 +563,11 @@ class DreamerV3(AgentBase):
             mask = tf.where(tf.reduce_any(mask, axis=-1, keepdims=True), mask,
                             tf.ones_like(mask))
 
-            logits = self.ator(estado)
-            logits = tf.where(mask, logits, tf.fill(tf.shape(logits), MASK_NEG))
-            logp_all = tf.nn.log_softmax(logits)
-            a = tf.random.categorical(logits, 1)[:, 0]
+            # `unimix_acoes` já devolve log-probabilidades normalizadas sobre as ações
+            # legais, então servem de logits para amostrar e de `log_softmax` para a
+            # REINFORCE sem uma segunda normalização.
+            logp_all = unimix_acoes(self.ator(estado), mask, cfg.unimix)
+            a = tf.random.categorical(logp_all, 1)[:, 0]
             logps.append(tf.gather(logp_all, a[:, None], batch_dims=1)[:, 0])
             p = tf.exp(logp_all)
             entropias.append(-tf.reduce_sum(
@@ -504,18 +603,31 @@ class DreamerV3(AgentBase):
         estados, logps, entropias, rew, cont = self._sonha(estado0)
         plano = tf.reshape(estados, [-1, self.dim_estado])
 
-        v_alvo = tf.reshape(symexp(de_two_hot(self.critico_alvo(plano), self.bins)),
-                            tf.shape(estados)[:2])
-        R = self._retornos_lambda(rew, cont, v_alvo)
+        # Uma passada só do crítico **rápido** sobre os `H+1` estados: ela produz o alvo do
+        # retorno λ, o baseline da vantagem e os logits da perda do crítico.
+        #
+        # Rápido, e não a EMA. Era o `critico_alvo` que entrava aqui, e isso é DreamerV2: na
+        # v3 `compute_value_targets` recebe `dream_data["values_dreamed_t0_to_H_B"]`
+        # (`training/train_one_step.py:160-167`) e a vantagem recebe o mesmo tensor
+        # (`losses/actor_loss.py`, `compute_scaled_value_targets`). A EMA aparece **num**
+        # lugar, o regularizador da perda do crítico, lá embaixo. Com `d = 0,98` o alvo
+        # atrasado custava ~50 atualizações de defasagem sobre um crítico que já estava
+        # sendo treinado devagar.
+        lg_v = self.critico(plano)
+        v = tf.reshape(symexp(de_two_hot(lg_v, self.bins)), tf.shape(estados)[:2])
+        R = self._retornos_lambda(rew, cont, tf.stop_gradient(v))
 
         # Peso de cada passo imaginado: o produto acumulado da continuação **prevista**.
         # Depois de uma morte imaginada o rollout continua rodando, mas aqueles estados não
         # existem — treinar ator e crítico neles é ensinar sobre um mundo que não há. O
-        # `sven1977/dreamer_v3` faz o mesmo em `models/dreamer_model.py`
-        # (`dream_loss_weights = cumprod(gamma * c_dreamed) / gamma`); aqui fica sem o `γ`,
-        # que já está dentro dos retornos, então o peso é só "este estado é alcançável".
+        # `sven1977/dreamer_v3` faz o mesmo em `models/dreamer_model.py:262`:
+        # `cumprod(γ·c)/γ`, que é a forma adotada aqui — o primeiro passo pesa 1 (é o estado de
+        # partida, que veio do posterior e é real) e daí em diante cada um herda γ vezes a
+        # probabilidade de ter sobrevivido aos anteriores. O γ desconta **entre** passos
+        # imaginados na média da perda, que é grandeza diferente do γ de dentro do retorno.
         pesos = tf.stop_gradient(tf.math.cumprod(
-            tf.concat([tf.ones_like(cont[:1]), cont[:-1]], axis=0), axis=0))
+            cfg.gamma * tf.concat([tf.ones_like(cont[:1]), cont[:-1]], axis=0),
+            axis=0) / cfg.gamma)
         media = lambda x: tf.reduce_sum(pesos * x) / tf.maximum(
             tf.reduce_sum(pesos), 1e-8)
 
@@ -524,12 +636,15 @@ class DreamerV3(AgentBase):
         self._escala_ret.assign(cfg.ret_ema * self._escala_ret
                                 + (1 - cfg.ret_ema) * bruta)
         escala = tf.maximum(self._escala_ret, 1.0)
-        vantagem = tf.stop_gradient((R - v_alvo[:-1]) / escala)
+        vantagem = tf.stop_gradient((R - v[:-1]) / escala)
         p_ator = -media(logps * vantagem) - cfg.ent_coef * media(entropias)
 
         # --- crítico: two-hot no retorno, mais regularização para o alvo EMA
-        estados_v = tf.reshape(estados[:-1], [-1, self.dim_estado])
-        lg_v = self.critico(estados_v)
+        #
+        # `plano` está em ordem `t`-maior, então as primeiras `H·N` linhas são exatamente os
+        # estados `t0..t_{H-1}`: dá para cortar em vez de rodar o crítico uma segunda vez.
+        n_v = tf.shape(plano)[0] - tf.shape(estados)[1]
+        estados_v, lg_v = plano[:n_v], lg_v[:n_v]
         pesos_v = tf.reshape(pesos, [-1])
         alvo = two_hot(symlog(tf.stop_gradient(tf.reshape(R, [-1]))), self.bins)
         alvo_ema = tf.nn.softmax(tf.stop_gradient(self.critico_alvo(estados_v)))
@@ -543,7 +658,7 @@ class DreamerV3(AgentBase):
         return p_ator, p_critico, info
 
     # ---------------------------------------------------------------- um passo
-    def _passo_de_gradiente(self, obs, act, rew, cont, first, mask):
+    def _passo_de_gradiente(self, obs, act, rew, cont, first, mask, trunc):
         """O passo inteiro em **um grafo**: desenrolar, sonhar, e aplicar os três gradientes.
 
         Isto é `@tf.function` por um motivo medido, não por hábito. O desenrolamento do RSSM
@@ -559,29 +674,36 @@ class DreamerV3(AgentBase):
         e congelaria no valor da primeira iteração, silenciosamente.
         """
         lote = {"obs": obs, "act": act, "rew": rew, "cont": cont,
-                "first": first, "mask": mask}
+                "first": first, "mask": mask, "trunc": trunc}
 
         with tf.GradientTape() as tape:
             perda_m, partes, estado0 = self._perda_modelo(lote)
         vars_m = self._vars_modelo()
-        self.opt_modelo.apply_gradients(zip(tape.gradient(perda_m, vars_m), vars_m))
+        g_m = tape.gradient(perda_m, vars_m)
+        self.opt_modelo.apply_gradients(zip(g_m, vars_m))
 
         with tf.GradientTape(persistent=True) as tape:
             p_ator, p_critico, info = self._perda_ator_critico(estado0)
-        self.opt_ator.apply_gradients(zip(
-            tape.gradient(p_ator, self.ator.trainable_variables),
-            self.ator.trainable_variables))
-        self.opt_critico.apply_gradients(zip(
-            tape.gradient(p_critico, self.critico.trainable_variables),
-            self.critico.trainable_variables))
+        g_a = tape.gradient(p_ator, self.ator.trainable_variables)
+        g_c = tape.gradient(p_critico, self.critico.trainable_variables)
+        self.opt_ator.apply_gradients(zip(g_a, self.ator.trainable_variables))
+        self.opt_critico.apply_gradients(zip(g_c, self.critico.trainable_variables))
         del tape
 
         d = self.cfg.critico_ema
         for a, b in zip(self.critico_alvo.weights, self.critico.weights):
             a.assign(d * a + (1 - d) * b)
 
+        # A norma **antes** do corte, que é a única que responde se o limite está mordendo.
+        # Sem ela, `max_grad_norm` é um número que ninguém consegue justificar a partir do
+        # registro: o passo aplicado já saiu escalado e o log não guarda por quanto. Medido
+        # por fora, o modelo do mundo fica em ~384 contra um limite de 100 — ver
+        # `docs/DREAMERV3.md` §7.1.
+        normas = {f"norma_{k}": tf.linalg.global_norm([g for g in gs if g is not None])
+                  for k, gs in (("modelo", g_m), ("ator", g_a), ("critico", g_c))}
+
         return {"modelo": perda_m, "ator": p_ator, "critico": p_critico,
-                **partes, **info}
+                **partes, **info, **normas}
 
     def _treina(self):
         cfg = self.cfg
@@ -593,6 +715,7 @@ class DreamerV3(AgentBase):
             tf.convert_to_tensor(lote["cont"], tf.float32),
             tf.convert_to_tensor(lote["first"], tf.bool),
             tf.convert_to_tensor(lote["mask"], tf.bool),
+            tf.convert_to_tensor(lote["trunc"], tf.float32),
         )
         self._grad_steps += 1
         return {k: float(v) for k, v in saida.items()}
@@ -634,6 +757,30 @@ class DreamerV3(AgentBase):
             "cabecas": self.cabecas, "mascara": self.mascara,
             "critico": self.critico, "critico_alvo": self.critico_alvo,
         }
+
+    def aquecer(self, verbose=True):
+        """A política já toca `encoder`, `post`, `gru` e `ator`; faltam os otimizadores.
+
+        Os três nascem sem *slots* — o `cria_otimizador` não chama `build()` e o Keras só
+        os cria na primeira `apply_gradients`. Construí-los aqui é o que permite ao
+        `_carregar_otimizadores` restaurar o momento em vez de recusar por contagem.
+        """
+        super().aquecer(verbose=verbose)
+        for opt, variaveis in ((self.opt_modelo, self._vars_modelo()),
+                               (self.opt_ator, self.ator.trainable_variables),
+                               (self.opt_critico, self.critico.trainable_variables)):
+            if not (getattr(opt, "built", False) or len(opt.variables) > 2):
+                opt.build(variaveis)
+
+    def otimizadores(self):
+        """Três, e o padrão do `AgentBase` só cobriria um — que aqui nem existe.
+
+        Modelo do mundo, ator e crítico têm learning rates diferentes e estados de momento
+        independentes. Retomar com o momento do modelo do mundo zerado é o pior dos três:
+        ele é a peça com 95% dos parâmetros e a que leva mais tempo para sair do transiente.
+        """
+        return {"modelo": self.opt_modelo, "ator": self.opt_ator,
+                "critico": self.opt_critico}
 
     @contextlib.contextmanager
     def politica_de_checkpoint(self, tag="best"):

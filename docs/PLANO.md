@@ -253,8 +253,8 @@ Antes de declarar pronto:
 
 ## Fase 11 — O que veio depois do plano ✅
 
-Este documento foi escrito para nove algoritmos. Chegaram doze, e a diferença não é uma
-extensão da lista: os três últimos entraram para atacar hipóteses que as **medições** deste
+Este documento foi escrito para nove algoritmos. Chegaram quatorze, e a diferença não é uma
+extensão da lista: os últimos entraram para atacar hipóteses que as **medições** deste
 repositório levantaram, e não porque estavam num plano.
 
 | algoritmo | a hipótese que ele testa | de onde ela veio |
@@ -262,6 +262,7 @@ repositório levantaram, e não porque estavam num plano.
 | **LBC** (`10`) | a exploração aqui é agendada por uma reta que nunca olhou o resultado | os agendamentos lineares de `AgentBase`, nunca medidos |
 | **SOAP** (`11`) | a observação do contrato não é markoviana, e o sexto canal foi a resposta errada | `CANAL_DE_FOME.md`, que fechou com resultado negativo |
 | **ACEKTR** (`12`) | a Fisher aproximada do K-FAC subestima a curvatura | `REVISAO_ALGORITMOS.md` §2.7 e a medição de KL do ACKTR |
+| **ASINGD** (`14`) | a inversão é dispensável — e sem ela a base pode ser atualizada a cada passo | `EKFAC.md` §3.2: três execuções do ACEKTR gastas para descobrir que o problema era **base velha**, não o estimador |
 
 O que a Fase 1 comprou aparece aqui: os três couberam **sem tocar** no ambiente, no contrato,
 no protocolo de avaliação nem no registro. O LBC e o SOAP precisaram de um construtor novo em
@@ -271,7 +272,9 @@ extraído do `__init__` do ACKTR. Nenhum precisou de um `if` no `AgentBase`.
 Duas peças de infraestrutura nasceram junto e são reutilizáveis:
 
 * `snakeai/bandit.py` — UCB não-estacionário com janela deslizante, testado isolado do treino;
-* `EKFac` em `snakeai/kfac.py` — subclasse do `KFac`, reaproveitando captura, patches e fatores.
+* `EKFac` e `SINGD` em `snakeai/kfac.py` — subclasses do `KFac`, reaproveitando captura,
+  patches e fatores. A do SINGD substitui as duas únicas coisas que o `KFac` faz com
+  álgebra pesada: `atualiza_inversos` e `precondiciona`.
 
 E uma dívida da Fase 1 apareceu só agora: `variancia_explicada` mora em `agents/ppo.py` e é
 importada por três agentes que não são PPO, o que faz cada notebook deles embarcar o módulo

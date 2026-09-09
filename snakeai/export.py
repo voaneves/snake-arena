@@ -40,6 +40,7 @@ avaliação do checkpoint, aqui quebrava a exportação. Ver `docs/REVISAO_ALGOR
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import time
@@ -48,7 +49,8 @@ import numpy as np
 
 from .env.vec_snake import N_ACTIONS, N_CHANNELS
 
-__all__ = ["export_model", "medir_latencia", "conferir_paridade", "canais_do_modelo"]
+__all__ = ["export_model", "medir_latencia", "conferir_paridade", "canais_do_modelo",
+           "entradas_de_sondagem"]
 
 
 def canais_do_modelo(modelo, padrao=N_CHANNELS):
@@ -69,9 +71,58 @@ def canais_do_modelo(modelo, padrao=N_CHANNELS):
         return padrao
 
 
-def medir_latencia(fn, board_size=10, repeticoes=200, aquecimento=20, canais=N_CHANNELS):
-    """Latência de inferência com lote 1 — o que importa se o modelo for para o jogo."""
-    x = np.zeros((1, board_size, board_size, canais), dtype=np.float32)
+def entradas_de_sondagem(modelo, board_size=10, lote=1, canais=None):
+    """Um lote de zeros com as formas que **o modelo declara**, entrada por entrada.
+
+    Por que isto existe, e por que não era `np.zeros((1, b, b, canais))`
+    -------------------------------------------------------------------
+    Aquela linha assumia que todo `self.model` deste repositório recebe um tabuleiro. Dois
+    não recebem, e por motivos legítimos:
+
+    * o **DreamerV3** exporta o *ator*, que recebe `(B, deter + dim_z)` — o latente do
+      modelo do mundo, não a observação. `canais_do_modelo` devolvia 1.280, e a sondagem
+      montava um tensor `(1, 10, 10, 1280)` que o ator recusa. A célula de exportação do
+      `09_dreamerv3` estourava **na penúltima célula**, depois do treino inteiro;
+    * o **MEME** exporta um modelo recorrente de um passo, com quatro entradas:
+      `[board, extras, h, c]`.
+
+    A forma da sondagem tem que sair do modelo, e não de uma convenção — é a mesma lição do
+    `_escores_por_acao` logo abaixo, onde "a saída da política" também não tinha uma forma
+    só. Dimensões desconhecidas que não sejam o lote caem em `board_size`, que é o único
+    palpite razoável num repositório cujo contrato fixa o tabuleiro.
+
+    Devolve uma lista, mesmo com uma entrada só — quem chama repassa
+    `entradas[0] if len(entradas) == 1 else entradas`, que é o que o Keras espera.
+    """
+    formas = getattr(modelo, "input_shape", None)
+    if formas is None:
+        formas = [(None, board_size, board_size, canais or N_CHANNELS)]
+    elif not (isinstance(formas, (list, tuple)) and formas
+              and isinstance(formas[0], (list, tuple))):
+        formas = [formas]
+
+    saida = []
+    for forma in formas:
+        dims = [int(lote)] + [board_size if d is None else int(d) for d in forma[1:]]
+        saida.append(np.zeros(dims, dtype=np.float32))
+    return saida
+
+
+def _uma_ou_lista(entradas):
+    return entradas[0] if len(entradas) == 1 else entradas
+
+
+def medir_latencia(fn, board_size=10, repeticoes=200, aquecimento=20, canais=N_CHANNELS,
+                   entradas=None):
+    """Latência de inferência com lote 1 — o que importa se o modelo for para o jogo.
+
+    `entradas` é a sondagem já montada (ver `entradas_de_sondagem`). Sem ela, cai no
+    tabuleiro `(1, board_size, board_size, canais)` — o caso de nove dos treze agentes, e o
+    que mantém as chamadas antigas funcionando.
+    """
+    if entradas is None:
+        entradas = [np.zeros((1, board_size, board_size, canais), dtype=np.float32)]
+    x = _uma_ou_lista(entradas)
     for _ in range(aquecimento):
         fn(x)
     t0 = time.perf_counter()
@@ -204,10 +255,21 @@ def conferir_paridade(modelo, blob_tflite, board_size=10, n=200, seed=0, canais=
 
 
 def export_model(modelo, out_dir="export", board_size=10, formatos=("fp16", "int8"),
-                 validar=True):
+                 validar=True, manter_saved_model=False):
     """Exporta e **mede**: tamanho, latência e paridade de ação.
 
-    Devolve um dicionário pronto para virar linha do `MODELS.md`.
+    Devolve um dicionário pronto para virar linha do `MODELS.md` — e **grava esse mesmo
+    dicionário** em `<out_dir>/relatorio.json`. O relatório é a única evidência de que o
+    `.tflite` decide a mesma ação que o `.keras`; deixá-lo só no `stdout` da célula
+    significava que ele morria com a sessão do Kaggle, e o `.tflite` chegava ao destino
+    sem nada que dissesse se ele presta. São 1 KB de JSON.
+
+    `manter_saved_model` guarda o `saved_model/` intermediário. O padrão é **não** guardar:
+    ele existe só porque `TFLiteConverter` em Keras 3 precisa de um SavedModel na mão (ver
+    o topo do módulo), nada neste repositório o lê de volta, e ele pesa o mesmo que o
+    `.keras` que já está ao lado. Como `out_dir` hoje fica dentro da pasta da execução — que
+    é zipada e mandada para os outros —, manter o intermediário era pedir para o `.zip`
+    carregar o mesmo modelo mais uma vez.
 
     Uma falha da **conferência** não derruba a exportação: ela vira
     `{"erro": ...}` no relatório, no lugar de `acoes_iguais`. Os arquivos já estão em
@@ -223,12 +285,17 @@ def export_model(modelo, out_dir="export", board_size=10, formatos=("fp16", "int
     caminho_keras = os.path.join(out_dir, "modelo.keras")
     modelo.save(caminho_keras)
 
+    # A sondagem sai do **modelo**, não da convenção do tabuleiro: ver
+    # `entradas_de_sondagem`. É o que faz esta função valer para o ator do DreamerV3 e para
+    # o modelo recorrente do MEME, e não só para os nove que recebem `(B, B, C)`.
+    sonda = entradas_de_sondagem(modelo, board_size, canais=canais)
     resultado = {
         "params": int(modelo.count_params()),
         "keras_kb": round(os.path.getsize(caminho_keras) / 1024, 1),
         "canais": canais,
+        "entradas": [list(e.shape[1:]) for e in sonda],
         "tf_ms": round(medir_latencia(lambda x: modelo(x, training=False), board_size,
-                                      canais=canais), 4),
+                                      canais=canais, entradas=sonda), 4),
     }
 
     sm_dir = os.path.join(out_dir, "saved_model")
@@ -251,15 +318,18 @@ def export_model(modelo, out_dir="export", board_size=10, formatos=("fp16", "int
 
         itp = tf.lite.Interpreter(model_content=blob)
         itp.allocate_tensors()
-        ent = itp.get_input_details()[0]
-        xi = np.zeros(ent["shape"], dtype=np.float32)
+        # todas as entradas, e não só a primeira: um modelo recorrente tem quatro, e
+        # invocar com três delas sem valor devolve lixo ou estoura
+        ents = itp.get_input_details()
+        xs = [np.zeros(e["shape"], dtype=np.float32) for e in ents]
 
-        def roda(_x, _itp=itp, _ent=ent):
-            _itp.set_tensor(_ent["index"], xi)
+        def roda(_x, _itp=itp, _ents=ents, _xs=xs):
+            for _e, _v in zip(_ents, _xs):
+                _itp.set_tensor(_e["index"], _v)
             _itp.invoke()
 
-        resultado[f"{nome}_ms"] = round(medir_latencia(roda, board_size,
-                                                       canais=canais), 4)
+        resultado[f"{nome}_ms"] = round(medir_latencia(roda, board_size, canais=canais,
+                                                       entradas=sonda), 4)
 
         if validar:
             try:
@@ -272,5 +342,11 @@ def export_model(modelo, out_dir="export", board_size=10, formatos=("fp16", "int
                     "arquivo pequeno demais para esse número de parâmetros — "
                     "provável perda de pesos na conversão"
                 )
+
+    if not manter_saved_model:
+        shutil.rmtree(sm_dir, ignore_errors=True)
+
+    with open(os.path.join(out_dir, "relatorio.json"), "w", encoding="utf-8") as f:
+        json.dump(resultado, f, ensure_ascii=False, indent=1)
 
     return resultado

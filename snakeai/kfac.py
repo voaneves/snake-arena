@@ -73,7 +73,7 @@ import numpy as np
 import tensorflow as tf
 from keras import layers
 
-__all__ = ["KFac", "EKFac", "captura_kfac", "patches_de_entrada",
+__all__ = ["KFac", "EKFac", "SINGD", "captura_kfac", "patches_de_entrada",
            "fatores_de_camada", "perda_fisher_categorica", "perda_fisher_gaussiana"]
 
 REGISTRAVEIS = (layers.Dense, layers.Conv2D)
@@ -625,4 +625,286 @@ class EKFac(KFac):
         r["escalas_medidas"] = len(self._m2)
         r["escalas_acumuladas"] = self.escalas_acumuladas
         r["desvio_de_kronecker"] = self.desvio_de_kronecker()
+        return r
+
+
+# ------------------------------------------------------------------------ SINGD
+class SINGD(KFac):
+    """SINGD — Structured Inverse-Free Natural Gradient Descent.
+
+    (Lin et al., ICML 2024, *Structured Inverse-Free Natural Gradient: Memory-Efficient
+    & Numerically-Stable KFAC for Large Neural Nets*, arXiv:2312.05705.)
+
+    A ideia em uma frase
+    --------------------
+    O K-FAC e o EK-FAC aproximam a matriz de Fisher `F` por blocos de Kronecker e calculam a
+    direção natural `F⁻¹∇` invertendo ou decompondo espectralmente matrizes quadradas — operações
+    `O(d³)` sensíveis a erros numéricos em ponto flutuante de baixa precisão e proibitivas em
+    camadas largas. O SINGD substitui a inversão por atualizações no espaço de álgebra de
+    Lie das matrizes de precisão: mantém os fatores da inversa da Fisher, `K` e `C`, diretamente
+    no espaço inverso, atualizados por multiplicações e subtrações de matrizes:
+
+        K Kᵀ ⊗ C Cᵀ  ≈  (A + λI)⁻¹ ⊗ (G + λI)⁻¹
+
+    A direção natural sobre `∇W` é dada por:
+
+        Δ = K Kᵀ ∇W C Cᵀ
+
+    sem jamais calcular nenhuma inversa ou decomposição de Cholesky.
+
+    Estruturas suportadas
+    ---------------------
+    Graças à projeção ortogonal no espaço tangente logarítmico `Π̂`, o SINGD preserva a esparsidade
+    sob multiplicação de matrizes:
+    * `"dense"`: Fatores `K` e `C` cheios, recuperando o INGD (Lin et al., 2023);
+    * `"diag"`: Fatores `K` e `C` diagonais (armazenados como vetores 1D). O pré-condicionamento
+      reduz-se a um produto de Hadamard `O(d_in · d_out)`:
+          `Δ = (K²)[;, None] ⊙ ∇W ⊙ (C²)[None, :]`
+      custando `O(d_in + d_out)` em memória e eliminando qualquer custo matricial.
+    * `"tril"`: Fatores triangulares inferiores (com peso 2 nos termos estritamente inferiores).
+
+    Invariância de escala e amortecimento adaptativo
+    ------------------------------------------------
+    A decomposição de Kronecker `A ⊗ G` não é única: `(c A) ⊗ ((1/c) G)` dá a mesma aproximação.
+    O K-FAC não é invariante a essa escala. O SINGD introduz termos de traço acoplados
+    (`Tr(H_C) H_K` e `Tr(H_K) H_C`) e amortecimento adaptativo `c² = λ Tr(Cᵀ C)`, `κ² = λ Tr(Kᵀ K)`
+    que tornam a atualização estritamente invariante à escala de Kronecker. Quando
+    `mode="ikfac"`, esses traços são desacoplados, recuperando exatamente o IKFAC
+    (Teorema 1 de Lin et al., 2024).
+    """
+
+    def __init__(self, model, damping=1e-2, ema=0.95, inv_every=1, eps=1e-8,
+                 lr_cov=0.1, momentum_cov=0.9, structure="dense", mode="singd"):
+        super().__init__(model, damping=damping, ema=ema, inv_every=inv_every, eps=eps)
+        if structure not in ("dense", "diag", "tril"):
+            raise ValueError(f"estrutura '{structure}' inválida; use 'dense', 'diag' ou 'tril'")
+        if mode not in ("singd", "ikfac"):
+            raise ValueError(f"modo '{mode}' inválido; use 'singd' ou 'ikfac'")
+
+        self.structure = structure
+        self.mode = mode
+        self.lr_cov = float(lr_cov)
+        self.momentum_cov = float(momentum_cov)
+
+        #: Fatores K e C da inversa da Fisher: K Kᵀ ≈ A⁻¹ e C Cᵀ ≈ G⁻¹
+        self._K, self._C = {}, {}
+        #: Buffers de momento Riemanniano no espaço tangente logarítmico
+        self._mK, self._mC = {}, {}
+
+        self._inicializa_fatores()
+
+    def _inicializa_fatores(self):
+        """Inicializa K e C para satisfazer (K Kᵀ) ⊗ (C Cᵀ) = (1/λ) I."""
+        damp = max(self.damping, self.eps)
+        escala_init = float(damp ** (-0.25))
+
+        for camada in self.camadas:
+            nome = camada.name
+            cout = camada.kernel.shape[-1]
+            cin = int(np.prod(camada.kernel.shape[:-1]))
+            if camada.use_bias:
+                cin += 1
+            di, do = cin, cout
+
+            if self.structure == "diag":
+                self._K[nome] = tf.fill([di], escala_init)
+                self._C[nome] = tf.fill([do], escala_init)
+                self._mK[nome] = tf.zeros([di], tf.float32)
+                self._mC[nome] = tf.zeros([do], tf.float32)
+            else:
+                self._K[nome] = tf.eye(di, dtype=tf.float32) * escala_init
+                self._C[nome] = tf.eye(do, dtype=tf.float32) * escala_init
+                self._mK[nome] = tf.zeros([di, di], tf.float32)
+                self._mC[nome] = tf.zeros([do, do], tf.float32)
+
+    def acumula(self, capturado, grads_pre):
+        """Atualiza estatísticas e atualiza K e C no espaço de Lie."""
+        for (camada, entrada, _), gp in zip(capturado, grads_pre):
+            if gp is None:
+                continue
+            A, G, _, _ = fatores_de_camada(camada, entrada, gp)
+            nome = camada.name
+            if nome in self._A:
+                d = self.ema
+                self._A[nome] = d * self._A[nome] + (1.0 - d) * A
+                self._G[nome] = d * self._G[nome] + (1.0 - d) * G
+            else:
+                self._A[nome], self._G[nome] = A, G
+
+        self._passos += 1
+        if (self._passos - 1) % self.inv_every == 0:
+            self.atualiza_inversos()
+
+    def atualiza_inversos(self):
+        """Passo SINGD no espaço tangente logarítmico — 100% livre de inversão.
+
+        Implementa a atualização invariante de escala de Lin et al. (ICML 2024,
+        arXiv:2312.05705) com passos normalizados na álgebra de Lie (Dangel et al.):
+        1. Médias de traço tr(H)/d para invariância estrita de escala sem explosão em d_out=1;
+        2. Momento Riemanniano em média móvel exponencial convexa (1-α);
+        3. Passo normalizado beta / max(1.0, ||m||_inf) garantindo estabilidade irrestrita;
+        4. Retração no grupo de Lie preservando a estrutura (dense, diag, tril).
+        """
+        for nome in self._A:
+            if nome not in self._K:
+                continue
+            A, G = self._A[nome], self._G[nome]
+            di = tf.cast(tf.shape(A)[0], tf.float32)
+            do = tf.cast(tf.shape(G)[0], tf.float32)
+            K, C = self._K[nome], self._C[nome]
+            mK, mC = self._mK[nome], self._mC[nome]
+            alpha = self.momentum_cov
+            beta = self.lr_cov
+
+            if self.structure == "diag":
+                diagA = tf.linalg.diag_part(A)
+                diagG = tf.linalg.diag_part(G)
+
+                K2 = tf.square(K)
+                C2 = tf.square(C)
+
+                HK_diag = diagA * K2
+                HC_diag = diagG * C2
+
+                avg_tr_HK = tf.reduce_mean(HK_diag)
+                avg_tr_HC = tf.reduce_mean(HC_diag)
+
+                avg_tr_KK = tf.reduce_mean(K2)
+                avg_tr_CC = tf.reduce_mean(C2)
+
+                if self.mode == "ikfac":
+                    VK = 0.5 * (HK_diag + self.damping * K2 - 1.0)
+                    VC = 0.5 * (HC_diag + self.damping * C2 - 1.0)
+                else:
+                    VK = 0.5 * (avg_tr_HC * HK_diag + self.damping * avg_tr_CC * K2 - 1.0)
+                    VC = 0.5 * (avg_tr_HK * HC_diag + self.damping * avg_tr_KK * C2 - 1.0)
+
+                # Momento Riemanniano em média móvel convexa
+                mK_novo = alpha * mK + (1.0 - alpha) * VK
+                mC_novo = alpha * mC + (1.0 - alpha) * VC
+
+                # Passo normalizado no espaço tangente da álgebra de Lie
+                norm_mK = tf.reduce_max(tf.abs(mK_novo))
+                norm_mC = tf.reduce_max(tf.abs(mC_novo))
+                beta_K = beta / tf.maximum(1.0, norm_mK)
+                beta_C = beta / tf.maximum(1.0, norm_mC)
+
+                step_K = beta_K * mK_novo
+                step_C = beta_C * mC_novo
+
+                K_novo = tf.maximum(K * (1.0 - step_K), 1e-6)
+                C_novo = tf.maximum(C * (1.0 - step_C), 1e-6)
+
+                self._K[nome] = K_novo
+                self._C[nome] = C_novo
+                self._mK[nome] = mK_novo
+                self._mC[nome] = mC_novo
+
+            else:
+                HK = tf.matmul(tf.matmul(K, A, transpose_a=True), K)
+                HC = tf.matmul(tf.matmul(C, G, transpose_a=True), C)
+
+                avg_tr_HK = tf.linalg.trace(HK) / di
+                avg_tr_HC = tf.linalg.trace(HC) / do
+
+                KTK = tf.matmul(K, K, transpose_a=True)
+                CTC = tf.matmul(C, C, transpose_a=True)
+
+                avg_tr_KK = tf.linalg.trace(KTK) / di
+                avg_tr_CC = tf.linalg.trace(CTC) / do
+
+                Idi = tf.eye(tf.shape(A)[0], dtype=tf.float32)
+                Ido = tf.eye(tf.shape(G)[0], dtype=tf.float32)
+
+                if self.mode == "ikfac":
+                    VK = 0.5 * (HK + self.damping * KTK - Idi)
+                    VC = 0.5 * (HC + self.damping * CTC - Ido)
+                else:
+                    VK = 0.5 * (avg_tr_HC * HK + self.damping * avg_tr_CC * KTK - Idi)
+                    VC = 0.5 * (avg_tr_HK * HC + self.damping * avg_tr_KK * CTC - Ido)
+
+                if self.structure == "dense":
+                    projK = 0.5 * (VK + tf.transpose(VK))
+                    projC = 0.5 * (VC + tf.transpose(VC))
+                elif self.structure == "tril":
+                    diagK = tf.linalg.band_part(VK, 0, 0)
+                    diagC = tf.linalg.band_part(VC, 0, 0)
+                    strictK = tf.linalg.band_part(VK, -1, 0) - diagK
+                    strictC = tf.linalg.band_part(VC, -1, 0) - diagC
+                    projK = diagK + 2.0 * strictK
+                    projC = diagC + 2.0 * strictC
+
+                # Momento Riemanniano em média móvel convexa
+                mK_novo = alpha * mK + (1.0 - alpha) * projK
+                mC_novo = alpha * mC + (1.0 - alpha) * projC
+
+                # Passo normalizado no espaço tangente da álgebra de Lie
+                norm_mK = tf.reduce_max(tf.abs(mK_novo))
+                norm_mC = tf.reduce_max(tf.abs(mC_novo))
+                beta_K = beta / tf.maximum(1.0, norm_mK)
+                beta_C = beta / tf.maximum(1.0, norm_mC)
+
+                step_K = beta_K * mK_novo
+                step_C = beta_C * mC_novo
+
+                K_novo = tf.matmul(K, Idi - step_K)
+                C_novo = tf.matmul(C, Ido - step_C)
+
+                if self.structure == "tril":
+                    K_novo = tf.linalg.band_part(K_novo, -1, 0)
+                    C_novo = tf.linalg.band_part(C_novo, -1, 0)
+
+                self._K[nome] = K_novo
+                self._C[nome] = C_novo
+                self._mK[nome] = mK_novo
+                self._mC[nome] = mC_novo
+
+    def precondiciona(self, grads):
+        """Aplica Δ = K Kᵀ ∇W C Cᵀ. 100% livre de inversão e de Cholesky."""
+        if not self._K:
+            return list(grads)
+        saida = list(grads)
+
+        for camada in self.camadas:
+            nome = camada.name
+            if nome not in self._K:
+                continue
+            ik, ib = self._idx[nome]
+            gk = grads[ik]
+            if gk is None:
+                continue
+
+            forma = tf.shape(camada.kernel)
+            cout = camada.kernel.shape[-1]
+            plano = tf.reshape(gk, [-1, cout])
+            if ib is not None:
+                plano = tf.concat([plano, tf.reshape(grads[ib], [1, cout])], axis=0)
+
+            K = self._K[nome]
+            C = self._C[nome]
+
+            if self.structure == "diag":
+                x = tf.square(K)[:, None] * plano * tf.square(C)[None, :]
+            else:
+                K_t_plano = tf.matmul(K, plano, transpose_a=True)
+                K_t_plano_C = tf.matmul(K_t_plano, C)
+                K_K_t_plano_C = tf.matmul(K, K_t_plano_C)
+                x = tf.matmul(K_K_t_plano_C, C, transpose_b=True)
+
+            if ib is not None:
+                saida[ib] = x[-1]
+                x = x[:-1]
+            saida[ik] = tf.reshape(x, forma)
+        return saida
+
+    def resumo(self):
+        r = super().resumo()
+        r["estrutura"] = self.structure
+        r["modo"] = self.mode
+        r["inversao_livre"] = True
+        r["lr_cov"] = self.lr_cov
+        r["momentum_cov"] = self.momentum_cov
+        if self._K:
+            r["norma_media_K"] = float(np.mean([float(tf.norm(v)) for v in self._K.values()]))
+            r["norma_media_C"] = float(np.mean([float(tf.norm(v)) for v in self._C.values()]))
         return r

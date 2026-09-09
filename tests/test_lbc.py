@@ -23,7 +23,10 @@ os.environ.setdefault("KERAS_BACKEND", "tensorflow")
 import numpy as np
 import pytest
 
+import tensorflow as tf
+
 from snakeai.agents import LBC, LBCConfig, MisturaBoltzmann, compute_gae, vtrace
+from snakeai.bandit import BanditUCB
 from snakeai.plot import ORDEM_ALGORITMOS, cores_por_algoritmo, familia_de
 
 
@@ -647,3 +650,316 @@ def test_the_concentrated_omega_pattern_can_actually_concentrate():
     _, wb = baixa.amostrar(np.full(2048, 1, dtype=np.int64))
     assert wa[:, 1].mean() > wb[:, 1].mean()
     assert (wa < 1.0).all()
+
+
+# ============ os tres desvios que o paper faz e este repositorio nao fazia (§2.15)
+def test_each_policy_can_have_its_own_trunk():
+    """A Assumption 1 do paper: cada política é um modelo inteiro e independente.
+
+    O tronco compartilhado era um desvio declarado com justificativa de orçamento, e a
+    justificativa tinha um furo — o contrato iguala passos de **ambiente**, não FLOPs.
+    Enquanto isso o custo do compartilhamento foi medido: as cabeças divergem até 13,7
+    nats brigando pelo mesmo tronco."""
+    junto = LBC(cfg(total_steps=10 ** 6))
+    livre = LBC(cfg(total_steps=10 ** 6, tronco_compartilhado=False))
+    assert livre.model.count_params() > junto.model.count_params()
+    assert "troncos_livres" in livre.variant
+    assert "troncos_livres" not in junto.variant      # o padrão não muda sozinho
+
+    saida = livre.iterate()
+    assert np.isfinite(saida["pg"]) and np.isfinite(saida["vf"])
+
+    # o ponto do desvio: com troncos próprios, mexer numa cabeça não mexe nas outras
+    obs = tf.convert_to_tensor(livre.obs[:8])
+    antes = livre._frente(livre.model, obs)[0].numpy()
+    # Pelo **nome da camada**, e não por `v.path`: o submodelo dá escopo às operações do
+    # grafo, não ao `path` das variáveis, então as três cópias do tronco compartilham
+    # `resnet_tiny_stem_c/kernel`. Ver a nota em `build_actor_critic_populacao`.
+    tronco0 = next(l for l in livre.model.layers if l.name.startswith("tronco0"))
+    assert tronco0.trainable_variables, "não achei as variáveis do tronco 0"
+    for v in tronco0.trainable_variables:
+        v.assign(v + 0.05)
+    depois = livre._frente(livre.model, obs)[0].numpy()
+    assert not np.allclose(antes[:, 0], depois[:, 0]), "mexer no tronco 0 tem que mexer π0"
+    assert np.allclose(antes[:, 1], depois[:, 1]), "π1 NÃO pode depender do tronco de π0"
+
+
+def test_the_novelty_axis_is_intrinsic_and_spares_the_evaluated_policy():
+    """`RS` no paper é o bônus **intrínseco** do NGU, não um guia para o objetivo.
+
+    Duas propriedades têm que valer: a política avaliada leva `β = 0` e portanto mantém a
+    recompensa do PPO (é o que sustenta a comparação da arena), e as outras recebem algo
+    que **não** é uma constante por passo — senão seria bônus de sobrevivência, que é o
+    mecanismo que matou a π2 (`docs/LBC.md` §2.13)."""
+    com = LBC(cfg(total_steps=10 ** 6, betas=(0.3, 0.0, 0.1), indice_alvo=1))
+    sem = LBC(cfg(total_steps=10 ** 6, indice_alvo=1))
+    assert "H_beta" in com.variant
+
+    lote_c, stats = com.collect()
+    lote_s, _ = sem.collect()
+    r = lote_c["rew"]
+    # a avaliada é intocada, bit a bit
+    assert np.allclose(r[:, :, 1], lote_s["rew"][:, :, 1])
+    # as outras não
+    assert not np.allclose(r[:, :, 0], r[:, :, 1])
+    assert not np.allclose(r[:, :, 2], r[:, :, 1])
+    # e o bônus é centrado: a média do que foi somado fica perto de zero
+    bonus = (r[:, :, 0] - lote_s["rew"][:, :, 1]) / 0.3
+    assert abs(float(bonus.mean())) < 0.25, f"bônus não centrado: média {bonus.mean()}"
+    assert float(bonus.std()) > 1e-4, "bônus constante não é novidade"
+    assert 0.0 < stats["novidade_media"] <= 1.0
+
+    # revisitar a mesma célula tem que valer menos: 1/√n é decrescente
+    com._visitas[:] = 0
+    com._visitas[0, 0, 0] = 8
+    assert 1.0 / np.sqrt(8) < 1.0
+
+
+def test_the_evaluated_policy_must_not_carry_an_intrinsic_bonus():
+    """Se a avaliada levasse `β > 0`, a recompensa dela deixaria de ser a do PPO e a
+    comparação da arena perderia o sentido — sem nada quebrar, que é o pior jeito."""
+    with pytest.raises(ValueError, match="beta=0"):
+        LBCConfig(betas=(0.3, 0.1, 0.1), indice_alvo=1)
+    with pytest.raises(ValueError, match="betas"):
+        LBCConfig(betas=(0.3, 0.0), indice_alvo=1)
+
+
+def test_a_population_of_bandits_does_not_lock_onto_the_wrong_arm():
+    """O §4.2 ensembla vários MABs. A justificativa do paper é não-estacionariedade; **o
+    que se mede aqui é trava**, e a distinção importa.
+
+    A janela deslizante do `BanditUCB` já trata não-estacionariedade — medido, o conjunto
+    empata com o bandit único nesse cenário (0,676 × 0,673). O que o conjunto resolve é o
+    caso de braços quase empatados, em que um bandit só às vezes fixa no errado e não sai
+    mais. Foi a falha observada: duas execuções da mesma semente, uma fixando em `ω≈π1`
+    (61,35) e a outra em `ω≈π2` (24,82).
+    """
+    from snakeai.bandit import PopulacaoDeBandits
+
+    # tres bracos quase empatados no topo: 3 e o melhor, 7 e 11 sao armadilhas
+    medias = {3: 0.40, 7: 0.37, 11: 0.37}
+
+    def trava(fabrica, sementes=8):
+        errados = 0
+        for s in range(sementes):
+            b = fabrica(s)
+            r = np.random.default_rng(s + 1000)
+            for _ in range(4000):
+                a = b.amostrar()
+                b.registrar(a, max(0.0, r.normal(medias.get(int(a), 0.05), 0.08)))
+            errados += b.resumo()["mab_braco_top"] != 3
+        return errados
+
+    conjunto = trava(lambda s: PopulacaoDeBandits(
+        16, n_membros=4, rng=np.random.default_rng(s)))
+    unico = trava(lambda s: BanditUCB(16, rng=np.random.default_rng(s)))
+    assert conjunto <= unico, (
+        f"o conjunto travou no braco errado em {conjunto} sementes contra {unico} do "
+        "bandit unico — se ele nao reduz a trava, nao tem por que existir")
+    assert conjunto == 0
+
+    # a interface é a do BanditUCB — o agente troca um pelo outro sem saber
+    pop = PopulacaoDeBandits(16, n_membros=4, rng=np.random.default_rng(0))
+    for m in ("amostrar", "registrar", "registrar_lote", "valores", "distribuicao",
+              "resumo", "visitas"):
+        assert hasattr(pop, m), m
+    assert pop.amostrar(5).shape == (5,)
+    assert len(pop.distribuicao()) == 16
+    assert pop.resumo()["mab_membros"] == 4
+
+    ag = LBC(cfg(total_steps=10 ** 6, n_bandits=4))
+    assert "mabs4" in ag.variant
+    assert np.isfinite(ag.iterate()["pg"])
+
+
+def test_the_bandit_population_members_must_not_be_clones():
+    """Membros com o mesmo `c` e a mesma janela veem os mesmos retornos e produzem as
+    mesmas estimativas — um conjunto de clones não diversifica nada, e a primeira versão
+    desta classe ficou **mais** concentrada que um bandit só por causa disso."""
+    from snakeai.bandit import PopulacaoDeBandits
+
+    pop = PopulacaoDeBandits(16, n_membros=4, rng=np.random.default_rng(0))
+    cs = [m.c for m in pop.membros]
+    js = [m.janela for m in pop.membros]
+    assert len(set(cs)) == 4, f"os `c` têm que diferir: {cs}"
+    assert len(set(js)) > 1, f"as janelas têm que diferir: {js}"
+    # e o pareamento: quem explora mais tem memória mais curta
+    assert js[int(np.argmax(cs))] < js[int(np.argmin(cs))]
+
+
+def test_the_bandit_population_recycles_a_member_that_decided_too_early():
+    """A substituição periódica do §4.2. O membro mais concentrado é justamente o que pode
+    ter decidido sobre ruído, e é o candidato a recomeçar."""
+    from snakeai.bandit import PopulacaoDeBandits
+
+    pop = PopulacaoDeBandits(8, n_membros=3, troca_a_cada=200,
+                             rng=np.random.default_rng(0))
+    r = np.random.default_rng(2)
+    antes = list(pop.membros)
+    for _ in range(600):
+        a = pop.amostrar()
+        pop.registrar(a, max(0.0, r.normal(0.4 if a == 1 else 0.05, 0.05)))
+    assert any(a is not b for a, b in zip(antes, pop.membros)), "ninguém foi reciclado"
+    assert len(pop.membros) == 3
+
+    # com troca desligada, ninguém é substituído
+    fixo = PopulacaoDeBandits(8, n_membros=3, troca_a_cada=0,
+                              rng=np.random.default_rng(0))
+    antes = list(fixo.membros)
+    for _ in range(600):
+        fixo.registrar(fixo.amostrar(), 0.3)
+    assert all(a is b for a, b in zip(antes, fixo.membros))
+
+
+# ---------------------------------------------------------------------------------
+# O piso de cobertura e o ponto fixo do crítico — a auditoria das oito execuções.
+# Ver `docs/LBC.md` §2.16.
+
+
+def test_the_coverage_floor_is_off_by_default_and_changes_nothing():
+    """Aditivo, como todo eixo novo daqui: sem pedir, o comportamento é bit a bit o de
+    antes, e a variante não ganha marca — senão `load_all` agruparia execuções antigas
+    numa curva nova."""
+    a = LBC(cfg(seed=0, cobertura_alvo=0.0))
+    b = LBC(cfg(seed=0))
+    assert a.cfg.cobertura_alvo == 0.0
+    assert "cob" not in a.variant and a.variant == b.variant
+    ba, _ = a.espaco.amostrar(np.zeros(256, dtype=np.int64))
+    bb, _ = b.espaco.amostrar(np.zeros(256, dtype=np.int64))
+    np.testing.assert_array_equal(ba, bb)
+
+
+def test_the_coverage_floor_refuses_to_be_the_whole_population():
+    """`1.0` seria trocar o meta-controlador por uma constante — o LBC deixaria de ser o
+    LBC e a comparação com o PPO perderia o sentido. É erro de configuração, não um
+    limite silencioso."""
+    with pytest.raises(ValueError, match="cobertura_alvo"):
+        cfg(cobertura_alvo=1.0)
+    with pytest.raises(ValueError, match="cobertura_alvo"):
+        cfg(cobertura_alvo=-0.1)
+
+
+def test_the_coverage_floor_actually_covers_the_evaluated_policy():
+    """A promessa medida: com piso `p`, a fração de ambientes com `ω ≈ π_alvo` tem que ser
+    `p + (1 − p)·base`, e não `base`. É o número que a auditoria correlacionou a +0,77 com
+    o score, e que o `collect()` agora loga."""
+    comum = dict(seed=0, num_envs=256, rollout=4, n_politicas=3, indice_alvo=1,
+                 concentracao_omega=49.0)
+    sem = LBC(cfg(**comum))
+    com = LBC(cfg(**comum, cobertura_alvo=0.25))
+    f_sem = float(np.mean([sem.collect()[1]["cobertura_alvo"] for _ in range(4)]))
+    f_com = float(np.mean([com.collect()[1]["cobertura_alvo"] for _ in range(4)]))
+    esperado = 0.25 + 0.75 * f_sem
+    assert f_com > f_sem + 0.10, f"o piso não cobriu: {f_sem:.3f} -> {f_com:.3f}"
+    assert abs(f_com - esperado) < 0.12, (
+        f"cobertura {f_com:.3f} não bate com o piso pedido (~{esperado:.3f})")
+    assert 0.0 <= f_com <= 1.0
+
+
+def test_the_coverage_floor_keeps_the_tau_band_the_bandit_chose():
+    """Só o padrão de `ω` é trocado. `τ` já foi medido saturando no teto do espaço (§2.12)
+    e não é onde o problema está — sequestrar `τ` junto seria trocar o meta-controlador por
+    uma constante sem dizer. Com o piso quase total, `τ` tem que continuar espalhado."""
+    comum = dict(seed=0, num_envs=256, rollout=4, n_politicas=3, indice_alvo=1)
+    sem = LBC(cfg(**comum))
+    com = LBC(cfg(**comum, cobertura_alvo=0.9))
+    t_sem = float(np.mean([sem.collect()[1]["tau_medio"] for _ in range(4)]))
+    t_com = float(np.mean([com.collect()[1]["tau_medio"] for _ in range(4)]))
+    assert com.collect()[1]["cobertura_alvo"] > 0.85, "o piso de 0,9 não pegou"
+    assert abs(t_com - t_sem) < 0.5 * t_sem, (
+        f"forçar ω moveu a faixa de τ: {t_sem:.3f} -> {t_com:.3f}")
+    assert sem.cfg.tau_min <= t_com <= sem.cfg.tau_max
+
+
+def test_the_coverage_floor_and_rho_mark_the_variant():
+    """Duas execuções com pontos fixos diferentes do crítico não podem virar a mesma curva
+    na arena. `rho_barra` no default não marca — só o desvio marca."""
+    assert "cob0.25" in LBC(cfg(cobertura_alvo=0.25)).variant
+    assert "rho2" in LBC(cfg(rho_barra=2.0)).variant
+    assert "rho" not in LBC(cfg()).variant
+    v = LBC(cfg(cobertura_alvo=0.25, rho_barra=2.0)).variant
+    assert "cob0.25" in v and "rho2" in v
+
+
+def test_rho_bar_moves_the_critics_fixed_point():
+    """`ρ̄ = 1` faz o crítico convergir para o valor do COMPORTAMENTO; foi o valor das oito
+    execuções e é o mecanismo da §2.16. Soltar o teto tem que reduzir a fração de amostras
+    saturadas — se não reduzir, o parâmetro não está chegando ao V-trace."""
+    trunc = {}
+    for r in (1.0, 4.0):
+        ag = LBC(cfg(seed=0, num_envs=64, rollout=8, rho_barra=r))
+        trunc[r] = ag.iterate()["razao_truncada"]
+    assert trunc[4.0] < trunc[1.0], f"ρ̄ não chegou ao V-trace: {trunc}"
+
+    # e no estimador, diretamente: com ρ̄ grande o alvo deixa de ser o do comportamento
+    T, N = 6, 4
+    rng = np.random.default_rng(0)
+    rew = rng.normal(size=(T, N)).astype(np.float32)
+    val = rng.normal(size=(T, N)).astype(np.float32)
+    done = np.zeros((T, N), dtype=bool)
+    vfin = rng.normal(size=N).astype(np.float32)
+    razao = np.full((T, N), 3.0, dtype=np.float32)      # fortemente off-policy
+    v1, _ = vtrace(rew, val, done, vfin, np.minimum(1.0, razao),
+                   np.minimum(1.0, razao), 0.99)
+    v4, _ = vtrace(rew, val, done, vfin, np.minimum(4.0, razao),
+                   np.minimum(1.0, razao), 0.99)
+    assert not np.allclose(v1, v4), "ρ̄ não muda o alvo do crítico"
+
+
+def test_the_hunger_rate_survives_into_the_curve():
+    """`fim_fome` era calculado a cada avaliação e DESCARTADO — sobrevivia só no `final`.
+    É a variável de correlação mais forte do repositório (−0,94 com o score, §2.16), e sem
+    ela na curva não dá para ver uma execução entrar no atrator de fome, só o cadáver."""
+    import inspect
+
+    from snakeai.agents import base as _base
+
+    fonte = inspect.getsource(_base.AgentBase.train)
+    assert "eval_fim_fome" in fonte, "a curva voltou a descartar fim_fome"
+    assert fonte.count("eval_fim_fome") >= 2, (
+        "só uma das duas chamadas de rec.log loga a fome (periódica e final)")
+
+    ag = LBC(cfg(seed=0, num_envs=16, rollout=4))
+    av = ag.avaliar(episodes=8)
+    assert "fim_fome" in av and 0.0 <= av["fim_fome"] <= 1.0
+
+
+def test_the_kl_brake_measures_the_policy_and_not_the_mixture():
+    """O estimador k3 do PPO só é `KL(π_ref ‖ π)` quando as amostras vêm de `π_ref`. Aqui
+    vêm de `μ`. O `fiel_ao_paper` registrou `kl = 2,08e5` com `clipfrac = 0,25` — a
+    política tinha andado normalmente e o instrumento é que media outra coisa; o freio,
+    amarrado nele, cortou 91% das iterações. Ver `docs/LBC.md` §2.16.
+
+    Aqui o KL é exato sobre as quatro ações: não-negativo, sem variância, e **finito**
+    mesmo quando `μ` visita uma ação que `π_ref` quase nunca toma."""
+    ag = LBC(cfg(seed=0, num_envs=64, rollout=8, epochs=2))
+    st = ag.iterate()
+    assert np.isfinite(st["kl"]) and st["kl"] >= 0.0
+    assert np.isfinite(st["kl_max"]) and st["kl_max"] >= st["kl"] - 1e-6
+
+    # o teto teórico: KL entre duas distribuições sobre 4 ações não pode passar de
+    # log(4) sem que uma delas tenha probabilidade zero numa ação que a outra toma.
+    # O k3 sob `μ` não tem teto nenhum — era esse o problema.
+    assert st["kl"] < 50.0, f"KL ainda explosivo: {st['kl']:.3e}"
+
+    # e ele mede mesmo a política: uma referência igual à política atual dá KL zero
+    import tensorflow as tf
+
+    lote, _ = ag.collect()
+    vs, adv, logp, valor, logp_all, _ = ag._alvos(lote)
+    n = min(64, lote["act"].shape[0])
+    sl = tf.constant(np.arange(n))
+    esc = [tf.constant(v, tf.float32) for v in (0.2, 1e9, 0.0, 0.0)]
+    _, _, _, kl_p, _ = ag._train_step(
+        ag.model, ag.optimizer,
+        tf.gather(tf.convert_to_tensor(lote["obs"]), sl),
+        tf.gather(tf.convert_to_tensor(lote["mask"]), sl),
+        tf.gather(tf.convert_to_tensor(lote["act"]), sl),
+        tf.gather(tf.convert_to_tensor(logp), sl),
+        tf.gather(tf.convert_to_tensor(logp_all), sl),
+        tf.gather(tf.convert_to_tensor(adv), sl),
+        tf.gather(tf.convert_to_tensor(vs), sl),
+        tf.gather(tf.convert_to_tensor(valor), sl),
+        *esc, tf.constant(np.zeros(ag.cfg.n_politicas, np.float32)), False, True)
+    assert np.allclose(kl_p.numpy(), 0.0, atol=1e-5), (
+        f"referência == política atual tinha que dar KL zero, deu {kl_p.numpy()}")

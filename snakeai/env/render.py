@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..eval import _aceita_recompensa
 from .vec_snake import VecSnake
 
 __all__ = ["quadros_do_episodio", "render_episode", "PALETA_JOGO"]
@@ -62,6 +63,12 @@ def quadros_do_episodio(politica, board_size=10, safety=False, max_steps=2000,
     # agente da curva, e o vídeo é justamente o artefato que se olha para entender *como*
     # ele joga. Políticas sem memória não expõem o método e nada muda para elas.
     apos_passo = getattr(politica, "apos_passo", None)
+    # mesma conferência de aridade do `snakeai.eval.evaluate`, e pelo mesmo motivo: o GIF
+    # tem que ser jogado pela **mesma** política que a curva mede
+    apos_passo_com_r = _aceita_recompensa(apos_passo)
+    reiniciar = getattr(politica, "reiniciar", None)
+    if reiniciar is not None:
+        reiniciar()
 
     for _ in range(max_steps):
         logits = np.asarray(politica(obs, mask), dtype=np.float32)
@@ -75,7 +82,10 @@ def quadros_do_episodio(politica, board_size=10, safety=False, max_steps=2000,
         fome_antes = int(env.hunger[0])
         obs, mask, r, d, info = env.step(a)
         if apos_passo is not None:
-            apos_passo(a, d)
+            if apos_passo_com_r:
+                apos_passo(a, d, r)
+            else:
+                apos_passo(a, d)
         quadros.append(_quadro(env, escala=escala))
 
         if d[0]:

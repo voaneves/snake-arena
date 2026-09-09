@@ -155,7 +155,7 @@ forma. Um relatório de exportação anterior a essa correção não sustenta a 
 ## O que cada agente tem além da rede pura, e como isso é reportado
 
 A curva oficial mede **a política pura, greedy, sem nenhuma ajuda externa**. É o que torna
-as curvas comparáveis. Mas os treze algoritmos não são iguais no que carregam na hora de
+as curvas comparáveis. Mas os quatorze algoritmos não são iguais no que carregam na hora de
 decidir, e fingir que são seria a mesma desonestidade em outra direção. O levantamento,
 feito lendo o código e não a intuição:
 
@@ -183,7 +183,7 @@ contrato.
 ## A capacidade **não** está igualada
 
 O contrato iguala o orçamento de passos de ambiente. Ele não iguala o tamanho da rede — e
-a variação entre os doze é de **21×**. Isso não é defeito: cada algoritmo precisa do que
+a variação entre os quatorze é de **21×**. Isso não é defeito: cada algoritmo precisa do que
 precisa, e obrigar o DreamerV3 a caber no orçamento de parâmetros do PPO seria mutilar o
 que ele é. O defeito seria não dizer. Até aqui o número só existia **depois** da execução,
 na coluna `params` do `RESULTADOS.md`, então "o ACER tem quase o dobro do A2C?" custava 5 M
@@ -206,11 +206,15 @@ notebook — `python tools/tabela_parametros.py` a regera, e um teste falha se e
 | `10_lbc` | lbc | `resnet_small` | 286.896 | — | 286.896 | 1.59× |
 | `11_soap` | soap | `resnet_small` | 300.036 | — | 300.036 | 1.66× |
 | `12_acektr` | acektr | `resnet_small` | 180.464 | — | 180.464 | 1.00× |
+| `13_meme` | meme | `nfnet_small` | 1.215.099 | 878.499 | 2.093.598 | 11.60× |
+| `14_asingd` | asingd | `resnet_small` | 180.464 | — | 180.464 | 1.00× |
 
 Como ler:
 
-* **seis dos doze são a mesma rede**, 180.464 parâmetros de `build_actor_critic` sobre o
-  `resnet_small`: PPO, A2C, ACKTR, ACEKTR e AlphaZero. As comparações dentro desse grupo —
+* **sete dos quatorze são a mesma rede**, 180.464 parâmetros de `build_actor_critic` sobre
+  o `resnet_small`: PPO, A2C, ACKTR, ACEKTR, ASINGD e AlphaZero. Os três de segunda ordem
+  entram aqui de propósito — ACKTR, ACEKTR e ASINGD só diferem no pré-condicionador, e
+  medir a curvatura exige que o resto seja idêntico até o número de parâmetros. As comparações dentro desse grupo —
   que são as do §"as três perguntas" e as três ablações de orçamento — têm capacidade
   igualada por construção, e são as únicas que têm;
 * **ACER, 1,86×**, e a diferença inteira está numa linha sem justificativa escrita.
@@ -236,10 +240,27 @@ Como ler:
   que é o que joga, está na mesma ordem do PPO; comparar o Dreamer pelo `.keras` do ator
   seria comparar a ponta do iceberg. A rede-alvo do crítico **não** entra: é cópia
   periódica, e contá-la contaria o crítico duas vezes — o alvo do DQN nunca entrou, e o
-  critério é o mesmo nas doze linhas;
+  critério é o mesmo nas quatorze linhas;
 * **LBC 1,59× e SOAP 1,66×** carregam três políticas e quatro opções sobre um tronco
   **compartilhado**. O desvio está declarado em `LBC.md`: o paper trata cada política como
   um modelo independente, e três ResNets separadas triplicariam o custo por passo.
+* **MEME, 11,6×**, e é o único que **não** roda o tronco do contrato no braço principal —
+  `nfnet_small` é o `C1` do paper, e desligá-lo apagaria um dos sete consertos que ele mede.
+  O braço `resnet_small` existe para ser o par comparável, e os dois troncos têm ~130k
+  parâmetros: a diferença entre eles é de normalização, não de capacidade (`docs/MEME.md`
+  §3).
+
+  A conta é quase toda de **cabeça e núcleo**, não de tronco: três saídas — `Q_e`, `Q_i` e
+  `π_dist` —, cada uma emitindo `16 políticas × 3 ações` com duas camadas ocultas antes
+  (479k), mais a `LSTMCell` do Apêndice B.3 (443k) e o encoder com as features não-visuais
+  do B.2 (293k). As 16 cabeças numa passada só são o que torna o treino de mistura cruzada
+  barato. Os 878.499 de extras são o preditor do RND e a rede de predição de ação, que
+  carregam a recompensa intrínseca — e, desde o B.2, também duas das features.
+
+  O que **não** entra: a rede online e o alvo — `self.model` do MEME são os *pesos de
+  avaliação*, a média móvel da online com `η_eval = 0,995`, e as três têm a mesma
+  arquitetura; nem a rede aleatória do RND, que é congelada. O critério é o mesmo do alvo do
+  Dreamer e do DQN.
 
 A regra de leitura que sai disto: **quando duas curvas diferem e a capacidade também, o
 efeito não está isolado** — o par mede algoritmo *mais* tamanho de rede, e a conclusão tem
@@ -346,6 +367,135 @@ Os seis CSVs de 10.000 episódios do `colab-rl` entram por uma porta lateral:
 painel próprio**, com o eixo em episódios, em cinza tracejado — nunca no mesmo eixo x das
 execuções novas. Plotá-las juntas fabricaria um eixo comum que não existe, que é o mesmo
 pecado do gráfico de dois eixos y com outra roupa.
+
+## A pasta da execução: o que ela tem, e o que ela permite
+
+O contrato acima diz o que torna dois **números** comparáveis. Falta a outra metade: o que
+torna um número **conferível**. Uma tabela de resultados só vale o que vale a possibilidade
+de alguém a refazer, e por muito tempo este repositório publicava a tabela e guardava a
+possibilidade em três lugares diferentes — os pesos numa pasta de trabalho, o `export/`
+noutra, o estado do treino em lugar nenhum.
+
+A regra agora é uma frase: **`runs/<algo>/<variante>/seed<N>/` é o repositório de
+resultados daquela execução, e o que não estiver lá não existe.**
+
+```
+runs/<algo>/<variante>/seed<N>/
+├── README.md              o model card: o número, o inventário, como conferir, o que falta
+├── history.json           curva, config, `final`, `melhor`, `env_spec`, procedência
+├── curva.png
+├── episodio_s{7,21,42}.gif
+├── modelos/
+│   ├── last.keras         a rede do último passo — o número oficial sai daqui
+│   ├── last.npz           pesos que não cabem no `.keras` (modelo do mundo, RND…)
+│   │                      **e o estado dos otimizadores**
+│   ├── last.json          passo global, curva e estado próprio do agente
+│   └── best.{keras,npz,json}
+└── export/{last,best}/
+    ├── modelo_fp16.tflite
+    ├── modelo_int8.tflite
+    └── relatorio.json     tamanho, latência e **paridade de ação** contra o `.keras`
+```
+
+### Por que o estado dos otimizadores entra
+
+A documentação do PyTorch separa duas coisas que o repositório tratava como uma: *salvar
+para inferência* (só os pesos) e *salvar um checkpoint geral para inferência **e/ou**
+retomar o treino* — que inclui o `state_dict` do otimizador, o passo e a perda, e é
+"2 a 3 vezes maior". O `.zip` do Stable-Baselines3 faz o mesmo: dentro dele vão
+`policy.pth`, **`policy.optimizer.pth`** e `pytorch_variables.pth`.
+
+Sem os momentos do Adam, retomar não é retomar: o otimizador recomeça frio, o primeiro
+passo é grande demais e a curva dá um degrau para baixo que se lê como defeito do
+algoritmo. Isso é agora `base.py::_estado_otimizadores` e vai no `.npz`, sob o prefixo
+`__opt__`. A conferência é estrita — se o número de variáveis gravadas não bater com o
+número de variáveis construídas, o otimizador é ignorado **com aviso**, em vez de carregar
+metade em silêncio.
+
+O que **não** entra, e está declarado em cada model card:
+
+* o **buffer de replay**. É gigante (os do DQN e do Rainbow passam do GB) e o padrão da
+  indústria também o deixa de fora: o SB3 tem um `save_replay_buffer` separado, justamente
+  porque ninguém quer 5 GB por checkpoint. Quem retomar recomeça a coletar com a rede
+  treinada, e os primeiros milhares de passos saem de uma amostra mais pobre;
+* os **pré-condicionadores de segunda ordem** — os fatores K-FAC do ACKTR e do LBC, os do
+  EK-FAC do ACEKTR, as matrizes de Kronecker do SINGD. Reconstroem sozinhos em algumas
+  centenas de atualizações; o que se perde é um aquecimento frio, não a execução.
+
+### Por que o `export/` entra
+
+Ele já ficou de fora, com o argumento de que o `.tflite` é derivado dos mesmos `.keras` e
+duplicá-lo punha o mesmo modelo em três formatos numa pasta que se versiona. O argumento
+estava errado no que importa: **duplicação de bytes se resolve com `.gitignore`; artefato
+perdido, não.** O que ficava numa pasta de trabalho do Kaggle sumia com a sessão, não
+entrava no `.zip` e não chegava a quem recebia a pasta. Hoje os binários continuam fora do
+git (`*.tflite`), e o `relatorio.json` — 1 KB, a única evidência de que o `.tflite` decide a
+mesma ação que o `.keras` — **entra**.
+
+### O caminho de volta: da pasta ao número
+
+```bash
+python tools/reavaliar.py runs/soap/resnet_small/seed0
+python tools/reavaliar.py runs/soap/resnet_small/seed0 --modelo best --json
+```
+
+O script não confia em nada além da pasta: reconstrói o agente pelo `config` gravado,
+avisa quais campos do config sumiram ou nasceram desde a execução, confere a contagem de
+parâmetros, carrega o checkpoint pelo caminho completo quando ele existe e só pelos pesos
+quando não, e roda o protocolo. É o caminho genérico que faltava entre `RESULTADOS.md` e
+`modelos/`.
+
+Ele aceita as pastas antigas de propósito. Dezenas das execuções publicadas têm
+`modelos/<tag>.keras` e nada mais — recusá-las seria construir um validador que não valida
+nenhum dos resultados publicados.
+
+### Reproduzir não é reproduzir bit a bit
+
+O protocolo é determinístico: 1.000 episódios, semente 123, `argmax`. Isso garante que a
+**mesma máquina** dê sempre o mesmo número. Não garante que o número atravesse a troca de
+hardware, e a diferença é grande o bastante para ter derrubado a primeira versão do
+veredito do `reavaliar.py`.
+
+A cadeia, medida no `soap/resnet_small/seed0`:
+
+1. a mesma convolução em float32 soma na ordem que o kernel escolher, e a ordem do cuDNN
+   numa GPU não é a da BLAS numa CPU. A diferença nos logits fica entre `1e-5` e `1e-4`;
+2. a ação é um `argmax`. A margem mediana é `5,3` — enorme —, mas em ~0,1% dos passos ela
+   é menor que `0,01`;
+3. uma ação trocada muda o episódio inteiro dali para a frente. Perturbar o log-marginal em
+   `±1e-6` não muda nada (84,4870, 4.172 passos de ambiente); em `±1e-4` já muda
+   (84,1200 e 4.026 passos).
+
+A execução foi gravada numa GPU, com TF 2.21.0, Keras 3.15.1 e assinatura
+`2464fce3786fd31a`. Remedida numa CPU com **as mesmas** versões e a **mesma** assinatura,
+dá 84,4870 contra 85,5500 — `Δ 1,06`, ou 1,3 erro padrão da média da própria amostra. O
+`best` da mesma pasta erra por 1,06 também.
+
+Daí o veredito ser condicional ao ambiente, e o `reavaliar.py` dizer qual regime está
+usando:
+
+| Situação | Exigência |
+|---|---|
+| Mesmas versões, mesma plataforma, mesmo nº de GPUs | igualdade **exata**; qualquer Δ é código, config ou pesos |
+| Máquina diferente | `Δ ≤ k·σ/√n`, com `k = 2` por padrão (`--k`) |
+| Agente que amostra na avaliação (DreamerV3) | a banda, sempre |
+
+Para o artigo, a consequência prática é uma linha: **o número da tabela é reproduzível bit
+a bit na máquina em que foi medido, e dentro de dois erros padrão em qualquer outra.** O
+`meta` de cada `history.json` guarda versões, plataforma e aceleradores exatamente para
+que essa frase seja conferível, e o model card os repete na pasta.
+
+### O model card
+
+`snakeai.record.model_card` gera o `README.md` da pasta a cada `Recorder.save()` —
+inclusive nas gravações parciais do meio do treino, para que uma execução interrompida se
+descreva como interrompida. Ele responde, na ordem: que número é este, se ele entra na
+arena (e se não, por quê), o que tem na pasta com os tamanhos lidos do disco, como
+conferir, como retomar e **o que não volta ao retomar**, e a procedência completa.
+
+As execuções anteriores ao mecanismo foram preenchidas com `python tools/model_cards.py`;
+`--conferir` é o modo de porteiro, e `tests/test_record.py::test_every_published_run_has_an_up_to_date_card`
+o chama para que nenhuma pasta seja publicada muda.
 
 ## Mudar o contrato
 

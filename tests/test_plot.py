@@ -382,12 +382,16 @@ def test_the_main_variant_map_matches_what_the_agents_actually_produce():
 
     # nada aqui muda a variante: são só campos de orçamento, para o agente caber na
     # memória enquanto é construído
-    peq = dict(num_envs=2, memory_size=64, total_steps=32, warmup_steps=0, batch_size=8,
+    # `memory_size` é por-ambiente em agentes de sequência: 256 é o menor valor que
+    # ainda comporta uma janela do MEME (80) mais o período (40) e continua trivial
+    # para o buffer de transições do DQN
+    peq = dict(num_envs=2, memory_size=256, total_steps=32, warmup_steps=0, batch_size=8,
                eval_episodes=2, eval_envs=2, salvar_gif=False, salvar_grafico=False)
     classes = {"ppo": "PPO", "dqn": "DQN", "rainbow": "Rainbow", "a2c": "A2C",
                "acer": "ACER", "alphazero": "AlphaZero", "muzero": "MuZero",
-               "acktr": "ACKTR", "acektr": "ACEKTR", "dreamerv3": "DreamerV3",
-               "lbc": "LBC", "soap": "SOAP"}
+               "acktr": "ACKTR", "acektr": "ACEKTR", "asingd": "ASINGD",
+               "dreamerv3": "DreamerV3",
+               "lbc": "LBC", "soap": "SOAP", "meme": "MEME"}
     assert set(classes) == set(VARIANTE_PRINCIPAL), "um algoritmo ficou sem braço principal"
 
     for algo, nome in classes.items():

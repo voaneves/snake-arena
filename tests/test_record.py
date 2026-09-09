@@ -6,6 +6,7 @@ gráfico da arena sem que alguém tenha desligado a validação de propósito.
 
 import json
 import os
+import sys
 
 import numpy as np
 import pytest
@@ -21,6 +22,7 @@ from snakeai.record import (
     from_legacy_csv,
     load,
     load_all,
+    model_card,
     save,
     validate,
 )
@@ -427,3 +429,97 @@ def test_the_new_field_wins_over_the_migrated_one(tmp_path):
     caminho = tmp_path / "history.json"
     save(r, str(caminho))
     assert load(str(caminho)).busca["last_sims32"]["score_mean"] == pytest.approx(95.6)
+
+
+# ------------------------------------------------------------------ model card
+# O que estes testes trancam é uma frase só: **a pasta da execução se explica sozinha**.
+# Ela é o que sai daqui para o mundo — para o GitHub, para um Release, para quem quiser
+# conferir um número do RESULTADOS.md — e até aqui saía como três arquivos sem legenda.
+def test_the_run_folder_gets_a_model_card(tmp_path):
+    rec = Recorder("ppo", variant="resnet_small", seed=1, net="resnet_small",
+                   params=135_000, config={"total_steps": ORCAMENTO_OFICIAL},
+                   root=str(tmp_path))
+    rec.log(0, train_score_mean=1.0)
+    rec.log(ORCAMENTO_OFICIAL, train_score_mean=9.0, eval_score_mean=8.1)
+    rec.finish({"episodes": 1000, "score_mean": 8.1, "completo": True,
+                "fim_fome": 0.02, "fim_colisao": 0.85, "fim_tabuleiro_cheio": 0.13})
+    caminho = rec.save()
+
+    cartao = os.path.join(os.path.dirname(caminho), "README.md")
+    assert os.path.exists(cartao), "salvar o registro tem que deixar o model card junto"
+    texto = open(cartao, encoding="utf-8").read()
+    assert "ppo/resnet_small/seed1" in texto
+    assert "8.10" in texto, "o número oficial é a primeira coisa que o cartão responde"
+    assert "tools/reavaliar.py" in texto, "sem o caminho de conferência não é model card"
+
+
+def test_the_model_card_lists_what_the_folder_actually_has(tmp_path):
+    rec = Recorder("ppo", variant="v", seed=0, net="resnet_small", params=1,
+                   config={"total_steps": ORCAMENTO_OFICIAL}, root=str(tmp_path))
+    rec.log(0, train_score_mean=1.0)
+    rec.log(ORCAMENTO_OFICIAL, train_score_mean=9.0)
+    rec.finish({"episodes": 1000, "score_mean": 8.1, "completo": True,
+                "fim_fome": 0.0, "fim_colisao": 0.9, "fim_tabuleiro_cheio": 0.1})
+    pasta = os.path.dirname(rec.save())
+    os.makedirs(os.path.join(pasta, "modelos"), exist_ok=True)
+    open(os.path.join(pasta, "modelos", "last.keras"), "wb").write(b"x" * 2048)
+
+    texto = model_card(load(os.path.join(pasta, "history.json")), pasta)
+    assert "last.keras" in texto, "o inventário sai do disco, não de uma lista fixa"
+    assert "não retoma treino" in texto, "sem `.json`, a pasta não continua treino"
+
+
+def test_the_model_card_says_what_does_not_come_back_on_resume(tmp_path):
+    rec = Recorder("acktr", variant="v", seed=0, net="resnet_small", params=1,
+                   config={"total_steps": ORCAMENTO_OFICIAL}, root=str(tmp_path))
+    rec.log(0, train_score_mean=1.0)
+    rec.log(ORCAMENTO_OFICIAL, train_score_mean=9.0)
+    rec.finish({"episodes": 1000, "score_mean": 8.1, "completo": True,
+                "fim_fome": 0.0, "fim_colisao": 0.9, "fim_tabuleiro_cheio": 0.1})
+    pasta = os.path.dirname(rec.save())
+    os.makedirs(os.path.join(pasta, "modelos"), exist_ok=True)
+    for ext in ("keras", "npz", "json"):
+        open(os.path.join(pasta, "modelos", f"last.{ext}"), "wb").write(b"x")
+
+    texto = model_card(load(os.path.join(pasta, "history.json")), pasta)
+    assert "otimizadores" in texto, "o estado do Adam é metade do que faz retomar valer"
+    assert "buffer de replay" in texto, "a limitação que vale para todos tem que estar lá"
+    assert "K-FAC" in texto, "e a específica do agente também"
+
+
+def test_a_partial_record_says_it_is_partial(tmp_path):
+    """A gravação do meio do treino é a que mais confunde quem acha a pasta depois."""
+    rec = Recorder("ppo", variant="v", seed=0, net="resnet_small", params=1,
+                   config={"total_steps": ORCAMENTO_OFICIAL}, root=str(tmp_path))
+    rec.log(0, train_score_mean=1.0)
+    pasta = os.path.dirname(rec.save(skip_validation=True))
+    texto = open(os.path.join(pasta, "README.md"), encoding="utf-8").read()
+    assert "andamento" in texto
+
+
+def test_a_run_outside_the_contract_says_so_on_the_card(tmp_path):
+    rec = Recorder("ppo", variant="v", seed=0, net="resnet_small", params=1,
+                   config={"total_steps": ORCAMENTO_OFICIAL}, root=str(tmp_path))
+    rec.log(0, train_score_mean=1.0)
+    rec.log(ORCAMENTO_OFICIAL, train_score_mean=9.0)
+    # 200 episódios em vez dos 1.000 do contrato: mede, mas não compete
+    rec.finish({"episodes": 200, "score_mean": 8.1, "completo": True,
+                "fim_fome": 0.0, "fim_colisao": 0.9, "fim_tabuleiro_cheio": 0.1})
+    pasta = os.path.dirname(rec.save(skip_validation=True))
+    texto = open(os.path.join(pasta, "README.md"), encoding="utf-8").read()
+    assert "não entra na arena" in texto
+    assert "200" in texto, "o cartão nomeia a violação, não só o fato de haver uma"
+
+
+def test_every_published_run_has_an_up_to_date_card():
+    """O `runs/` do repositório está em dia. É o teste que o CI usa como porteiro."""
+    import subprocess
+
+    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if not os.path.isdir(os.path.join(raiz, "runs")):
+        pytest.skip("sem `runs/` neste checkout")
+    r = subprocess.run([sys.executable, os.path.join(raiz, "tools", "model_cards.py"),
+                        "--conferir"], capture_output=True, text=True, cwd=raiz)
+    assert r.returncode == 0, (
+        "há pasta de execução sem model card ou com um desatualizado. "
+        "Rode `python tools/model_cards.py`.\n" + r.stdout + r.stderr)

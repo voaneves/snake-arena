@@ -94,8 +94,10 @@ como a próxima pergunta sobre esse algoritmo.
 
 ## O que falta, e é só execução
 
-Nove dos doze algoritmos já têm as três sementes na régua atual. O que resta é: o DreamerV3
-inteiro (3 sementes, custo desconhecido), duas sementes do LBC em cada braço, duas do MuZero
+Dez dos quatorze algoritmos já têm as três sementes na régua atual — o ASINGD entrou
+completo, e é o mais barato da arena (~0,6 h/semente). O que resta é: duas sementes do
+DreamerV3 (a primeira fechou em 36,98), uma do MEME,
+duas sementes do LBC em cada braço, duas do MuZero
 e as duas do braço de controle do Rainbow. Nenhum depende de decisão pendente — os quatro sequenciais já têm o truncamento por fome corrigido, e o DQN já conta a
 rede alvo em atualizações de gradiente em vez de passos de ambiente.
 
@@ -109,8 +111,13 @@ rede alvo em atualizações de gradiente em vez de passos de ambiente.
 | 5 | DreamerV3 | `09_dreamerv3` | **pendente — o único que nunca rodou** | desconhecido |
 | ~~6~~ | ~~AlphaZero~~ | `06_alphazero` | ✅ **feito**, 3 sementes | 7,1 h/semente |
 | 7 | MuZero | `07_muzero` | 🔄 1 de 3 sementes (`unroll5`) | 6,8 h/semente |
+| ~~8~~ | ~~ASINGD~~ | `14_asingd` | ✅ **feito**, 3 sementes | 0,6 h/semente |
 
-**Pendente, e é a entrada nova da fila: implementar o Reanalyse.** A primeira execução sob o contrato (`muzero/unroll5/seed0`) terminou em 49,26 com o melhor em 66,05 e a busca estável em 58–60 — o professor está bom, o aluno oscila (§2.31). O Apêndice H do paper explica por quê melhor do que qualquer hipótese minha: este repositório faz **2,0 amostras de gradiente por estado**, que é exatamente o número do MuZero **Reanalyse** (o MuZero puro usa 0,1) — e o Reanalyse existe porque reúso alto precisa de alvo fresco: ele refaz a busca com a rede atual em 80% das atualizações e usa rede alvo para o bootstrap de valor. Não temos nem um nem outro. O Reanalyse **da política** já está implementado (`reanalise`, §2.32) e desligado por padrão, com o custo medido: 1,32× a 1,57× de tempo de parede em CPU, sublinear na fração porque as buscas são em lote — numa GPU 0,80 deve custar quase o mesmo que 0,25. O que falta do Apêndice H é a rede alvo e o refresco do alvo de **valor**, que exigem guardar o estado em `t+n`. Antes de qualquer um deles, porém, há um conserto de **graça**: `normaliza_unroll`, a escala `1/K` do Apêndice G que o repositório não tinha. Se ele resolver, nada disto precisa de GPU. Os braços estão no `92_muzero_ablacoes`.
+**Pendente, e é a entrada nova da fila: implementar o Reanalyse.** A primeira execução sob o contrato (`muzero/unroll5/seed0`) terminou em 49,26 com o melhor em 66,05 e a busca estável em 58–60 — o professor está bom, o aluno oscila (§2.31). O Apêndice H do paper explica por quê melhor do que qualquer hipótese minha: este repositório faz **2,0 amostras de gradiente por estado**, que é exatamente o número do MuZero **Reanalyse** (o MuZero puro usa 0,1) — e o Reanalyse existe porque reúso alto precisa de alvo fresco: ele refaz a busca com a rede atual em 80% das atualizações e usa rede alvo para o bootstrap de valor. O Reanalyse **da política** está implementado (`reanalise`, §2.32), com o custo medido: 1,32× a 1,57× de tempo de parede em CPU, sublinear na fração porque as buscas são em lote — numa GPU 0,80 deve custar quase o mesmo que 0,25. A **rede alvo** do bootstrap de valor também está (`rede_alvo`): ela troca a fonte do bootstrap de `ν`, o valor da busca gravado na coleta, para `v⁻ = f_θ⁻(h_θ⁻(o))`, e custa `T` passagens de `h`+`f` por iteração. Os dois nascem desligados. O que continua faltando do Apêndice H é **refazer** o alvo de valor, que exige guardar o estado em `t+n`.
+
+**E o diagnóstico ficou maior do que "falta o Reanalyse".** O config de hoje não é o de nenhuma das duas variantes publicadas: as 2,0 amostras por estado e o `coef_valor = 0,25` são do Apêndice H, enquanto o `n_step = 10`, o sorteio uniforme e a ausência de rede alvo são do Apêndice G — e o Apêndice H é explícito em que os números dele andam juntos. O braço `apendice_h` do `92_muzero_ablacoes` fecha a coluna inteira e é o pré-selecionado; `apendice_g` é o outro polo, que sai do regime de reúso em vez de sustentá-lo; e os cinco `h_sem_*` removem uma peça de cada vez, que é o que atribui.
+
+**E a busca não vai se salvar com nenhum deles.** A seção final do `BUSCA_DEGENERADA.md` mede por que a árvore sobre `g` não é operador de melhoria de política nos primeiros 2 M passos: a coleta é mascarada e a árvore não, então `g` é consultado sobre transições letais que são **11,6%** do espaço e **0,063%** da fita de treino. É o custo de não ter o simulador, medido — e é o que este algoritmo existe para reportar, não o que estes braços vão consertar.
 
 **Resolvido.** O MuZero ganhou `avaliar_com_busca` no protocolo oficial e os consertos do §2.27–§2.29 — o `MCTS` é o mesmo objeto, então os defeitos eram os mesmos. Como ele nunca rodou sob o contrato, não havia execução de controle a preservar e tudo já nasce ligado. O levantamento de quem tem o quê além da rede pura está em `docs/COMPARABILITY.md`. O que falta aqui é GPU.
 | 8 | LBC | `10_lbc` | 🔄 **1 de 3 na régua atual** (38,82), mais três braços de ablação em uma semente cada. A execução de antes das correções continua arquivada (`resnet_small_antes_das_correcoes`, `comparable=False`) | 0,2 h/semente |

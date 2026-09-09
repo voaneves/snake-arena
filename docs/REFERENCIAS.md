@@ -36,10 +36,12 @@ Um por notebook, na ordem em que aparecem na arena.
 | 06 | AlphaZero | Silver et al., 2017 — *Mastering Chess and Shogi by Self-Play with a General Reinforcement Learning Algorithm* · [arXiv:1712.01815](https://arxiv.org/abs/1712.01815) | `snakeai/agents/alphazero.py`, `snakeai/search/` |
 | 07 | MuZero | Schrittwieser et al., 2019 — *Mastering Atari, Go, Chess and Shogi by Planning with a Learned Model* · [arXiv:1911.08265](https://arxiv.org/abs/1911.08265) | `snakeai/agents/muzero.py`, `snakeai/nets/muzero.py` |
 | 08 | ACKTR | Wu, Mansimov, Liao, Grosse & Ba, 2017 — *Scalable trust-region method for deep reinforcement learning using Kronecker-factored approximation* · [arXiv:1708.05144](https://arxiv.org/abs/1708.05144) | `snakeai/agents/acktr.py` |
-| 09 | DreamerV3 | Hafner, Pasukonis, Ba & Lillicrap, 2023 — *Mastering Diverse Domains through World Models* · [arXiv:2301.04104](https://arxiv.org/abs/2301.04104) | `snakeai/agents/dreamerv3.py`, `snakeai/nets/dreamer.py` |
+| 09 | DreamerV3 | Hafner, Pasukonis, Ba & Lillicrap, 2023 — *Mastering Diverse Domains through World Models* · [arXiv:2301.04104](https://arxiv.org/abs/2301.04104) | `snakeai/agents/dreamerv3.py`, `snakeai/nets/dreamer.py`; comparação linha a linha contra [`sven1977/dreamer_v3`](https://github.com/sven1977/dreamer_v3) em [`DREAMERV3.md`](DREAMERV3.md) |
 | 10 | LBC | Fan, Zhuang, Liu, Hao, Wang, Zhu, Wang & Xia, 2023 — *Learnable Behavior Control: Breaking Atari Human World Records via Sample-Efficient Behavior Selection* · [arXiv:2305.05239](https://arxiv.org/abs/2305.05239) | `snakeai/agents/lbc.py`, `snakeai/bandit.py` |
 | 11 | SOAP | Ishida & Henriques, 2024 — *SOAP-RL: Sequential Option Advantage Propagation for Reinforcement Learning in POMDP Environments* · [arXiv:2407.18913](https://arxiv.org/abs/2407.18913) | `snakeai/agents/soap.py` |
 | 12 | ACEKTR | George, Laurent, Bouthillier, Ballas & Vincent, 2018 — *Fast Approximate Natural Gradient Descent in a Kronecker-factored Eigenbasis* · [arXiv:1806.03884](https://arxiv.org/abs/1806.03884) | `snakeai/agents/acektr.py`, classe `EKFac` em `snakeai/kfac.py` |
+| 13 | MEME | Kapturowski, Campos, Jiang, Rakićević, van Hasselt, Blundell & Puigdomènech Badia, 2022 — *Human-level Atari 200x faster* · [arXiv:2209.07550](https://arxiv.org/abs/2209.07550) | `snakeai/agents/meme.py`, `snakeai/nets/meme.py`, `snakeai/nets/nfnet.py`, `BanditUCBDescontado` em `snakeai/bandit.py`, `SequenciaPriorizada` em `snakeai/memory/sequencia.py` |
+| 14 | ASINGD | Lin, Dangel, Eschenhagen, Neklyudov, Kristiadi, Turner & Makhzani, 2024 — *Structured Inverse-Free Natural Gradient Descent: Memory-Efficient & Numerically-Stable KFAC* (ICML 2024, PMLR 235) · [arXiv:2312.05705](https://arxiv.org/abs/2312.05705) | `snakeai/agents/asingd.py`, classe `SINGD` em `snakeai/kfac.py` |
 
 Os notebooks `94`–`99` são **ablações deste repositório**, não algoritmos publicados, e por
 isso não têm paper. Dar a eles o paper do algoritmo base sugeriria que a variação é do paper,
@@ -59,11 +61,32 @@ dizem ser.
 | GAE(λ) | vantagem do PPO, A2C, ACKTR, ACEKTR e SOAP | Schulman, Moritz, Levine, Jordan & Abbeel, 2015 — *High-Dimensional Continuous Control Using Generalized Advantage Estimation* · [arXiv:1506.02438](https://arxiv.org/abs/1506.02438) |
 | Retrace(λ) | o estimador off-policy do ACER | Munos, Stepleton, Harutyunyan & Bellemare, 2016 — *Safe and Efficient Off-Policy Reinforcement Learning* · [arXiv:1606.02647](https://arxiv.org/abs/1606.02647) |
 | V-trace | o estimador off-policy do LBC (`vtrace()`) | Espeholt et al., 2018 — *IMPALA: Scalable Distributed Deep-RL with Importance Weighted Actor-Learner Architectures* · [arXiv:1802.01561](https://arxiv.org/abs/1802.01561) |
+| Watkins Q(λ) | a base do Soft Watkins Q(λ) do MEME (`soft_watkins()`) | Watkins & Dayan, 1992 — *Q-learning* · [doi:10.1007/BF00992698](https://doi.org/10.1007/BF00992698) |
+| Q(λ) do Peng | o outro extremo do corte de traços, recuperado com `κ` grande | Peng & Williams, 1994 — *Incremental Multi-Step Q-Learning* · ICML |
+| Reescala de valor `h(x)` | `h_escala`/`h_inversa` do MEME | Pohlen et al., 2018 — *Observe and Look Further* · [arXiv:1805.11593](https://arxiv.org/abs/1805.11593), via R2D2 |
 
-Os três resolvem o mesmo problema — aprender com dados que outra política gerou — e as
+Os quatro primeiros resolvem o mesmo problema — aprender com dados que outra política gerou — e as
 diferenças entre eles são a razão de o repositório ter os três. Retrace estima `Q`, V-trace
-estima `V`, GAE não corrige nada porque assume dados on-policy. `tests/test_lbc.py` amarra o
+estima `V`, GAE não corrige nada porque assume dados on-policy, e o Soft Watkins Q(λ) fica
+entre o corte agressivo do Watkins e a ausência de corte do Peng, com a tolerância `κ`. `tests/test_lbc.py` amarra o
 V-trace ao GAE no caso on-policy, e é assim que se sabe que ele está certo.
+
+### 2.1.1 As peças que só o MEME usa
+
+| Peça | Onde é usada | Trabalho |
+|---|---|---|
+| NGU — recompensa intrínseca episódica + RND | `MemoriaEpisodica` e `MEME._novidade` | Badia et al., 2019 — *Never Give Up: Learning Directed Exploration Strategies* · [arXiv:2002.06038](https://arxiv.org/abs/2002.06038) |
+| RND | `build_rnd()` | Burda, Edwards, Storkey & Klimov, 2018 — *Exploration by Random Network Distillation* · [arXiv:1810.12894](https://arxiv.org/abs/1810.12894) |
+| Família `(β_j, γ_j)` e meta-controlador bandit | `familia_beta_gamma()`, `BanditUCBDescontado` | Badia et al., 2020 — *Agent57: Outperforming the Atari Human Benchmark* · [arXiv:2003.13350](https://arxiv.org/abs/2003.13350) |
+| UCB descontado / UCB-Tuned | `BanditUCBDescontado` | Garivier & Moulines, 2008 — *On Upper-Confidence Bound Policies for Non-Stationary Bandit Problems* · [arXiv:0805.3415](https://arxiv.org/abs/0805.3415); Auer, Cesa-Bianchi & Fischer, 2002 — *Finite-time Analysis of the Multiarmed Bandit Problem* · [doi:10.1023/A:1013689704352](https://doi.org/10.1023/A:1013689704352) |
+| Replay de sequências priorizadas (mistura max/média) e *stored state* | `SequenciaPriorizada` | Kapturowski, Ostrovski, Quan, Munos & Dabney, 2018 — *Recurrent Experience Replay in Distributed RL* (R2D2) · [openreview:r1lyTjAqYX](https://openreview.net/forum?id=r1lyTjAqYX) |
+| Normalização do erro de TD | `NormalizadorTD` | Schaul, Ostrovski, Kemaev & Borsa, 2021 — *Return-based Scaling* · [arXiv:2105.05347](https://arxiv.org/abs/2105.05347) |
+| *Policy churn* — o motivo da destilação | `MEME._treinar` (perda `L_π`) | Schaul, Barreto, Quan & Ostrovski, 2022 — *The Phenomenon of Policy Churn* · [arXiv:2206.00730](https://arxiv.org/abs/2206.00730) |
+| NFNet — tronco sem normalização | `snakeai/nets/nfnet.py` | Brock, De, Smith & Simonyan, 2021 — *High-Performance Large-Scale Image Recognition Without Normalization* · [arXiv:2102.06171](https://arxiv.org/abs/2102.06171) |
+| Padronização escalada de pesos | `ConvPadronizada`, `DensaPadronizada` | Qiao, Wang, Liu, Shen & Yuille, 2019 — *Micro-Batch Training with Batch-Channel Normalization and Weight Standardization* · [arXiv:1903.10520](https://arxiv.org/abs/1903.10520) |
+| Profundidade estocástica | `ProfundidadeEstocastica` | Huang, Sun, Liu, Sedra & Weinberger, 2016 — *Deep Networks with Stochastic Depth* · [arXiv:1603.09382](https://arxiv.org/abs/1603.09382) |
+| Núcleo LSTM sobre sequências, com o estado guardado no replay | `build_meme()`, `MEME._desenrola` | Kapturowski et al., 2018 — *Recurrent Experience Replay in Distributed RL* (R2D2) · [openreview:r1lyTjAqYX](https://openreview.net/forum?id=r1lyTjAqYX) |
+| Squeeze-Excite | `squeeze_excite()` | Hu, Shen & Sun, 2017 — *Squeeze-and-Excitation Networks* · [arXiv:1709.01507](https://arxiv.org/abs/1709.01507) |
 
 ### 2.2 A família DQN, componente a componente
 
@@ -96,11 +119,15 @@ Ligar todas é o Rainbow.
 | K-FAC | `snakeai/kfac.py`, camadas densas | Martens & Grosse, 2015 — *Optimizing Neural Networks with Kronecker-factored Approximate Curvature* · [arXiv:1503.05671](https://arxiv.org/abs/1503.05671) |
 | KFC | `snakeai/kfac.py`, convoluções | Grosse & Martens, 2016 — *A Kronecker-factored Approximate Fisher Matrix for Convolution Layers* · [arXiv:1602.01407](https://arxiv.org/abs/1602.01407) |
 | EK-FAC | `snakeai/kfac.py`, classe `EKFac` | George et al., 2018 · [arXiv:1806.03884](https://arxiv.org/abs/1806.03884) |
+| SINGD — gradiente natural livre de inversão | `snakeai/kfac.py`, classe `SINGD` | Lin et al., 2024 · [arXiv:2312.05705](https://arxiv.org/abs/2312.05705) |
+| INGD — o caso denso, sem estrutura | `SINGD(structure="dense")` | Lin, Duruisseaux, Leok, Nielsen, Khan & Schmidt, 2023 — *Simplifying Momentum-based Positive-definite Submanifold Optimization with Applications to Deep Learning* · [arXiv:2302.09738](https://arxiv.org/abs/2302.09738) |
 
 A implementação canônica do Google (`tensorflow/kfac`) foi **arquivada em 19/04/2026** e usa
 `tensorflow.compat.v1`: serviu de referência, não de dependência. A implementação de
 referência do EK-FAC em PyTorch é [Thrandis/EKFAC-pytorch](https://github.com/Thrandis/EKFAC-pytorch);
 a daqui usa o mesmo estimador exato **sem** o laço sobre o lote — ver `docs/EKFAC.md` §1.
+
+A implementação de referência do SINGD é [f-dangel/singd](https://github.com/f-dangel/singd), em PyTorch e escrita pelos próprios autores. A daqui é a mesma dinâmica em Keras 3 — as três estruturas (`dense`, `diag`, `tril`), os dois modos (`singd`, `ikfac`) e o passo normalizado no espaço de Lie —, com os desvios anotados em `docs/SINGD.md`.
 
 ### 2.4 Exploração e meta-controle
 

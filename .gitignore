@@ -8,7 +8,11 @@ venv/
 
 # Treino
 checkpoints/
-export/
+# `/export/` com a barra na frente: **só** a pasta de trabalho na raiz. Um `export/` solto
+# casava em qualquer nível, e git não consegue designorar um arquivo dentro de um diretório
+# ignorado — com ele, o `relatorio.json` de cada execução ficava fora do repositório sem
+# jeito de trazer de volta.
+/export/
 *.h5
 *.tflite
 !models/**/*.tflite
@@ -22,6 +26,12 @@ wandb/
 # guardaria um ator que não joga.
 runs/**/*.keras
 runs/**/*.npz
+
+# O `export/` da execução: os binários ficam fora pelas mesmas razões (`*.tflite` acima),
+# mas o `relatorio.json` **entra**. Ele é o que diz que o `.tflite` escolhe a mesma ação
+# que o `.keras`, mais tamanho e latência dos dois — 1 KB de texto, e é a única evidência
+# de paridade que sobrevive ao fim da sessão que exportou.
+!runs/**/export/**/relatorio.json
 
 # GIF de execução **entra**. São ~240 KB cada, 26 MB para a arena inteira — barato perto
 # dos 100 MB de peso — e é o único artefato que mostra *como* o agente perde: morrer preso

@@ -63,8 +63,8 @@ PALETA = {
 
 #: Ordem fixa dos slots. Um algoritmo novo entra no fim; ninguém troca de cor por isso.
 ORDEM_ALGORITMOS = ["ppo", "dqn", "rainbow", "a2c", "acer", "alphazero",
-                    "muzero", "acktr", "acektr", "dreamerv3", "lbc", "soap",
-                    "dqn-legacy"]
+                    "muzero", "acktr", "acektr", "asingd", "dreamerv3", "lbc", "soap",
+                    "meme", "dqn-legacy"]
 
 #: A variante que **o notebook principal de cada algoritmo** produz na configuração padrão.
 #: É a definição de "resultado principal" deste repositório: um braço por algoritmo, o que
@@ -99,9 +99,18 @@ VARIANTE_PRINCIPAL = {
     # é o que acusa se este mapa e o agente discordarem — e foi ele que pegou a versão
     # anterior desta linha.
     "acektr": "resnet_small",
+    # O ASINGD não tem marca própria: o `+marca` do ACKTR compara com o default da
+    # **própria** classe, e `ASINGDConfig` já nasce com a calibração debiasada ligada.
+    # Quem desvia aqui é a estrutura (`+diag`, `+tril`), o modo (`+ikfac`) e o
+    # `inv_every` amortizado (`+invN`) — os três são ablação e têm par próprio.
+    "asingd": "resnet_small",
     "dreamerv3": "dreamer_small",
     "lbc": "resnet_small",
     "soap": "resnet_small",
+    # O MEME roda o tronco **dele** por padrão, como o DreamerV3: o `C1` do paper é uma
+    # NFNet sem camadas de normalização, e desligá-la para caber no tronco do contrato
+    # apagaria um dos sete consertos. O braço `resnet_small` existe e é o par comparável.
+    "meme": "nfnet_small",
 }
 
 
@@ -110,7 +119,7 @@ def e_principal(r):
 
     `"default"` e `""` contam: é o que o `AgentBase` dá a quem não declara variante
     nenhuma, e não declarar é a definição de padrão. O mapa cobre os agentes que
-    **derivam** o nome da configuração — todos os doze hoje.
+    **derivam** o nome da configuração — todos os treze hoje.
     """
     return r.variant in ("default", "") or VARIANTE_PRINCIPAL.get(r.algo) == r.variant
 
@@ -132,8 +141,8 @@ def separa_principais(registros):
 #: curvas têm formatos diferentes.
 FAMILIAS = [
     ("política", "gradiente de política",
-     ["ppo", "a2c", "acktr", "acektr", "acer", "lbc", "soap"]),
-    ("valor", "função de valor", ["dqn", "rainbow"]),
+     ["ppo", "a2c", "acktr", "acektr", "asingd", "acer", "lbc", "soap"]),
+    ("valor", "função de valor", ["dqn", "rainbow", "meme"]),
     ("modelo", "modelo do mundo e busca", ["alphazero", "muzero", "dreamerv3"]),
 ]
 

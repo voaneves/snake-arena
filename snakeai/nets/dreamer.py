@@ -57,11 +57,13 @@ import tensorflow as tf
 from keras import layers
 
 from ..env.vec_snake import N_ACTIONS, N_CHANNELS
+from ..eval import MASK_NEG
 
 __all__ = [
     "symlog", "symexp", "two_hot", "de_two_hot", "bins_simetricos",
-    "unimix", "amostra_straight_through", "erro_de_reconstrucao",
-    "build_encoder", "build_decoder", "build_rssm_prior", "build_rssm_post",
+    "unimix", "unimix_acoes", "amostra_straight_through", "erro_de_reconstrucao",
+    "build_encoder", "build_decoder", "build_entrada_gru",
+    "build_rssm_prior", "build_rssm_post",
     "build_cabecas", "build_cabeca_mascara", "build_ator", "build_critico",
     "CelulaRecorrente", "CANAIS_BINARIOS", "CANAIS_CONTINUOS", "PRESETS_DREAMER",
 ]
@@ -78,7 +80,33 @@ PRESETS_DREAMER = {
     "dreamer_tiny": dict(deter=128, grupos=8, classes=8, largura=128, canais=24),
     "dreamer_small": dict(deter=256, grupos=16, classes=16, largura=256, canais=32),
     "dreamer_base": dict(deter=512, grupos=32, classes=32, largura=384, canais=48),
+    #: `dreamer_small` com o latente do paper. Na referência, `grupos × classes` é
+    #: **32 × 32 em todos os tamanhos regulares** — XXS a XL (`utils/model_dimensions.py`:
+    #: `get_num_z_categoricals`/`get_num_z_classes`); só `h`, a largura densa e o
+    #: multiplicador da CNN escalam. O `dreamer_small` daqui encolheu o latente junto com o
+    #: resto, o que não tem precedente no paper: `z` sai de 256 para 1.024 dimensões e
+    #: `dim_estado` de 512 para 1.280. É o braço `latente32x32` do `91_dreamerv3_ablacoes`.
+    "dreamer_small_32x32": dict(deter=256, grupos=32, classes=32, largura=256, canais=32),
 }
+
+
+def _norma(tipo, nome):
+    """`GroupNormalization(4)` ou `LayerNormalization` — o eixo do braço `normas_do_paper`.
+
+    A referência usa **LayerNorm em toda parte**, inclusive nas convoluções do encoder e do
+    decoder (`models/components/cnn_atari.py:72-84`,
+    `models/components/conv_transpose_atari.py:76-118`), sempre na ordem
+    `conv → norm → SiLU` e com `use_bias=False` na convolução, porque a norma já traz o
+    deslocamento. A diferença não é cosmética num tabuleiro 10×10: a `GroupNormalization`
+    normaliza por grupo de canais **dentro de cada posição**, e a `LayerNormalization`
+    normaliza sobre todos os canais e posições de uma vez — a segunda mistura informação
+    espacial, a primeira não.
+    """
+    if tipo == "camada":
+        return layers.LayerNormalization(name=nome)
+    if tipo == "grupo":
+        return layers.GroupNormalization(groups=4, name=nome)
+    raise ValueError(f"normalização desconhecida: {tipo!r}. Use 'grupo' ou 'camada'")
 
 
 # ------------------------------------------------------------------- symlog
@@ -185,6 +213,35 @@ def unimix(logits, grupos, classes, mistura=0.01):
     return tf.reshape(tf.math.log(p), tf.concat([cabeca, [grupos * classes]], 0))
 
 
+def unimix_acoes(logits, mask, mistura=0.01):
+    """O mesmo 1% de uniforme, agora na política — e **sobre as ações legais**.
+
+    O paper diz "as latentes do modelo do mundo *e a rede do ator*"; a referência
+    (`sven1977/dreamer_v3`, `models/actor_network.py`) faz
+    `probs = 0.99·softmax(logits) + 0.01/n` e usa `log(probs)` como logits daí em diante.
+    Aqui faltava, e o log da execução de 5 M mostra o preço: a entropia do sonho caiu de
+    1,095 (o máximo com 3 ações é 1,099) para **0,19 antes dos 550 mil passos** e ficou lá
+    até o fim — o ator se comprometeu com uma política enquanto o modelo do mundo ainda
+    tinha `recon = 6,6`.
+
+    A diferença em relação ao ator da referência é a máscara. Este ambiente apresenta ao
+    ator só as ações que não matam no passo seguinte, e misturar uniforme **antes** disso
+    poria 1% de massa em movimento suicida — o agente morreria de propósito uma vez a cada
+    cem passos. Então a mistura é uniforme sobre as legais, `mistura · m / |m|`, e as
+    ilegais voltam a `MASK_NEG` no fim.
+
+    Devolve **log-probabilidades** já normalizadas sobre as legais: servem tanto de
+    `logits` para `tf.random.categorical` quanto de `log_softmax` para a REINFORCE, sem
+    uma segunda passada de normalização.
+    """
+    m = tf.cast(mask, logits.dtype)
+    p = tf.nn.softmax(tf.where(mask, logits, tf.fill(tf.shape(logits), MASK_NEG)), axis=-1)
+    n = tf.maximum(tf.reduce_sum(m, axis=-1, keepdims=True), 1.0)
+    p = (1.0 - mistura) * p + mistura * m / n
+    lp = tf.math.log(tf.maximum(p, 1e-12))
+    return tf.where(mask, lp, tf.fill(tf.shape(lp), MASK_NEG))
+
+
 def amostra_straight_through(logits, grupos, classes, seed=None):
     """Amostra one-hot com gradiente reto: `z = onehot + (p - stop_grad(p))`.
 
@@ -211,20 +268,20 @@ def _mlp(x, largura, camadas=2, nome="mlp"):
     return x
 
 
-def build_encoder(board_size=10, canais=32, nome="enc"):
+def build_encoder(board_size=10, canais=32, nome="enc", norma="grupo"):
     """`(B, B, 5)` → vetor. Convoluções sem pooling: num 10×10, pooling apaga o tabuleiro."""
     inp = keras.Input(shape=(board_size, board_size, N_CHANNELS), name="obs")
     x = inp
     for i, m in enumerate((1, 2)):
         x = layers.Conv2D(canais * m, 3, padding="same", use_bias=False,
                           name=f"{nome}_c{i}")(x)
-        x = layers.GroupNormalization(groups=4, name=f"{nome}_n{i}")(x)
+        x = _norma(norma, f"{nome}_n{i}")(x)
         x = layers.Activation("silu", name=f"{nome}_a{i}")(x)
     x = layers.Flatten(name=f"{nome}_f")(x)
     return keras.Model(inp, x, name=nome)
 
 
-def build_decoder(dim_estado, board_size=10, canais=32, nome="dec"):
+def build_decoder(dim_estado, board_size=10, canais=32, nome="dec", norma="grupo"):
     """`(h, z)` → logits de reconstrução, um por canal da observação.
 
     A reconstrução é o que ancora o latente na realidade. Sem ela, o modelo pode achar
@@ -236,7 +293,7 @@ def build_decoder(dim_estado, board_size=10, canais=32, nome="dec"):
     x = layers.Reshape((board_size // 2, board_size // 2, canais), name=f"{nome}_r")(x)
     x = layers.Conv2DTranspose(canais, 3, strides=2, padding="same", use_bias=False,
                                name=f"{nome}_t0")(x)
-    x = layers.GroupNormalization(groups=4, name=f"{nome}_n0")(x)
+    x = _norma(norma, f"{nome}_n0")(x)
     x = layers.Activation("silu", name=f"{nome}_a0")(x)
     out = layers.Conv2D(N_CHANNELS, 3, padding="same", name=f"{nome}_out")(x)
     return keras.Model(inp, out, name=nome)
@@ -268,6 +325,31 @@ class CelulaRecorrente(layers.Layer):
 
     def get_config(self):
         return {**super().get_config(), "unidades": self.unidades}
+
+
+def build_entrada_gru(dim_z, largura, n_actions=N_ACTIONS, normalizado=False,
+                      nome="gru_in"):
+    """`(z, a)` → a entrada da recorrência. Com ou sem o bloco normalizado do paper.
+
+    O que havia aqui era um `Dense(largura, use_bias=False)` cru. A referência põe um
+    **MLP de uma camada** antes da GRU (`models/components/sequence_model.py:36-41`), e
+    `MLP` ali é `Dense(use_bias=False) → LayerNorm → SiLU`
+    (`models/components/mlp.py:44-80`) — o comentário no código de lá registra que isso
+    vem do repositório do Danijar e **não** está no paper.
+
+    A diferença é uma não-linearidade e uma normalização na única porta por onde `z` e a
+    ação entram na recorrência. Sem elas, a projeção é linear: a GRU recebe uma combinação
+    afim de um one-hot esparso, e a normalização que existe (dentro da `CelulaRecorrente`)
+    só age depois de já ter somado `h`.
+    """
+    z = keras.Input(shape=(dim_z,), name="z")
+    a = keras.Input(shape=(n_actions,), name="acao")
+    x = layers.Concatenate(name=f"{nome}_cat")([z, a])
+    x = layers.Dense(largura, use_bias=False, name=f"{nome}_d")(x)
+    if normalizado:
+        x = layers.LayerNormalization(name=f"{nome}_n")(x)
+        x = layers.Activation("silu", name=f"{nome}_a")(x)
+    return keras.Model([z, a], x, name=nome)
 
 
 def build_rssm_prior(deter, grupos, classes, largura, nome="prior"):

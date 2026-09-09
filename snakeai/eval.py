@@ -27,6 +27,7 @@ primeiros que ele terminar), em vez de a amostra ser "os primeiros a terminar no
 
 from __future__ import annotations
 
+import inspect
 import math
 
 import numpy as np
@@ -111,6 +112,22 @@ def apply_safety_filter(env: VecSnake, logits, margin=1.0, penalty=50.0):
 
 
 # ------------------------------------------------------------------- avaliação
+def _aceita_recompensa(apos_passo):
+    """O `apos_passo` desta política quer a recompensa como terceiro argumento?
+
+    Conferido **uma vez**, na entrada do laço, e não a cada um dos milhões de passos: um
+    `inspect.signature` por passo custaria mais que a rede. Uma função sem assinatura
+    inspecionável (um `functools.partial` exótico, um objeto C) cai em `False`, que é o
+    comportamento antigo — é o padrão certo para um recurso que só um agente usa.
+    """
+    if apos_passo is None:
+        return False
+    try:
+        return len(inspect.signature(apos_passo).parameters) >= 3
+    except (TypeError, ValueError):
+        return False
+
+
 def evaluate(
     policy,
     board_size=10,
@@ -156,6 +173,14 @@ def evaluate(
     rng = rng if rng is not None else np.random.default_rng(seed + 1)
     obs, mask = env.reset()
     apos_passo = getattr(policy, "apos_passo", None)
+    apos_passo_com_r = _aceita_recompensa(apos_passo)
+    # Cada `evaluate` abre um `VecSnake` novo, então a memória da política tem que começar
+    # vazia aqui. Sem isto, a segunda chamada — o veredito roda três, uma por regime —
+    # começa o primeiro episódio com o estado recorrente do **último** episódio da chamada
+    # anterior, e o número sai mais baixo por defeito de medição.
+    reiniciar = getattr(policy, "reiniciar", None)
+    if reiniciar is not None:
+        reiniciar()
 
     por_env = math.ceil(episodes / num_envs)
     coletados = [[] for _ in range(num_envs)]
@@ -184,12 +209,22 @@ def evaluate(
         obs, mask, r, done, info = env.step(acoes)
         passos += 1
 
-        # Políticas com estado recorrente (DreamerV3) precisam saber o que de fato
-        # aconteceu: a ação escolhida — que pode não ser o argmax, se o filtro de
-        # segurança agiu — e onde o episódio terminou, para zerar o estado latente ali.
-        # Políticas sem memória simplesmente não expõem este método.
+        # Políticas com estado recorrente precisam saber o que de fato aconteceu: a ação
+        # escolhida — que pode não ser o argmax, se o filtro de segurança agiu —, onde o
+        # episódio terminou, para zerar o estado ali, e, para quem a consome como feature,
+        # a **recompensa** daquele passo.
+        #
+        # A recompensa é opcional porque só um agente a usa: o Apêndice B.2 do MEME
+        # alimenta a rede com `(ação anterior, recompensa extrínseca anterior, ...)`, e sem
+        # ela a política avaliada veria zero num canal que durante o treino inteiro
+        # carregou `+1` a cada maçã. O DreamerV3, que expõe `apos_passo(acoes, done)`,
+        # continua sendo chamado com dois argumentos — a aridade é conferida uma vez, na
+        # entrada, e não a cada passo.
         if apos_passo is not None:
-            apos_passo(acoes, done)
+            if apos_passo_com_r:
+                apos_passo(acoes, done, r)
+            else:
+                apos_passo(acoes, done)
 
         # `info["scores"]` é o score **final** do episódio, já contando a comida do
         # último passo. Ler `env.score` antes do passo perde exatamente um ponto nos

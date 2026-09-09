@@ -45,7 +45,7 @@ from collections import deque
 
 import numpy as np
 
-__all__ = ["BanditUCB"]
+__all__ = ["BanditUCB", "BanditUCBDescontado"]
 
 
 class BanditUCB:
@@ -239,3 +239,404 @@ class BanditUCB:
         if escala < 1e-12:
             return np.where(np.isfinite(v), 0.0, np.nan)
         return (v - lo) / escala
+
+
+class BanditUCBDescontado:
+    """UCB **descontado** com seleção ε-gulosa — o meta-controlador do Agent57 e do MEME.
+
+    O `BanditUCB` acima esquece por **janela**: guarda os últimos `janela` retornos de cada
+    braço e joga fora o que saiu. Este esquece por **desconto**: cada retorno novo multiplica
+    todo o histórico por `gamma`, de modo que a memória decai exponencialmente em vez de
+    cair de um penhasco. As duas formas resolvem o mesmo problema — a política muda embaixo
+    do bandit, e uma média desde o início nunca esquece que o braço exploratório já foi bom
+    — e são as duas metades do mesmo par de artigos (Garivier & Moulines, 2008 e 2011).
+
+    Este é o que o MEME usa (Apêndice E): *"a discounted variant of UCB-Tuned"*, com
+    `Bandit β = 1,0`, `Bandit ε = 0,5` e `Bandit γ = 0,999` da Tabela 2. As três peças:
+
+    * **desconto** `γ`: `N_k ← γN_k + 1{a=k}`, e o mesmo para as somas. Meia-vida de ~693
+      episódios com `γ = 0,999`;
+    * **UCB-Tuned** (Auer et al., 2002): o bônus usa a variância medida do braço em vez da
+      constante de Hoeffding — `√(log(n)/N_k · min(1/4, V_k))`, com
+      `V_k = σ²_k + √(2 log(n)/N_k)`. Um braço de retorno estável ganha bônus menor que um
+      braço de retorno errático com a mesma média, que é a diferença entre "já sei" e
+      "ainda não sei";
+    * **ε-guloso** por cima: com probabilidade `ε` o braço sai uniforme. É o que garante
+      que todo braço continue sendo medido mesmo quando o UCB já decidiu — o papel que no
+      `BanditUCB` cabe à cauda da softmax.
+
+    Sobre a normalização (`normalizar=True`, padrão)
+    -----------------------------------------------
+    O UCB-Tuned é derivado para recompensas em `[0, 1]`; o retorno do Snake vai de 0 a 97 e
+    o `min(1/4, V_k)` seria sempre `1/4` — o bônus degeneraria no UCB1 de Hoeffding, e a
+    variância medida, que é a razão de ser do "Tuned", deixaria de entrar na conta. A
+    normalização min–max **entre os braços** (a mesma do `BanditUCB`, pelo mesmo motivo e
+    com o mesmo piso de ruído) devolve os valores à faixa em que a fórmula foi derivada. No
+    Atari isso não aparece porque a recompensa já entra cortada em ±1.
+
+    Parâmetros
+    ----------
+    n_bracos : int
+        Quantos braços — no MEME, `N` políticas da família.
+    beta : float
+        Peso do bônus de exploração. `Bandit β` da Tabela 2 do paper (1,0).
+    epsilon : float
+        Fração de escolhas uniformes. `Bandit ε` da Tabela 2 (0,5).
+    gamma : float
+        Desconto do histórico, por episódio registrado. `Bandit γ` da Tabela 2 (0,999).
+    normalizar : bool
+        Ver acima. `False` reproduz a fórmula crua.
+    rng : np.random.Generator, opcional
+    """
+
+    def __init__(self, n_bracos, beta=1.0, epsilon=0.5, gamma=0.999, normalizar=True,
+                 min_puxadas=1.0, rng=None):
+        if int(n_bracos) < 1:
+            raise ValueError("um bandit precisa de pelo menos um braço")
+        if not 0.0 <= float(epsilon) <= 1.0:
+            raise ValueError("epsilon tem que estar em [0, 1]")
+        if not 0.0 < float(gamma) <= 1.0:
+            raise ValueError("gamma tem que estar em (0, 1]")
+        self.n = int(n_bracos)
+        self.beta = float(beta)
+        self.epsilon = float(epsilon)
+        self.gamma = float(gamma)
+        self.normalizar = bool(normalizar)
+        self.min_puxadas = float(min_puxadas)
+        self.rng = rng if rng is not None else np.random.default_rng(0)
+        #: Contagens e somas **descontadas**. `n_k`, `s_k` e `q_k` são
+        #: `Σ_t γ^{T-t}·1`, `Σ_t γ^{T-t}·r_t` e `Σ_t γ^{T-t}·r_t²` do braço `k`.
+        self.contagens = np.zeros(self.n, dtype=np.float64)
+        self.somas = np.zeros(self.n, dtype=np.float64)
+        self.somas2 = np.zeros(self.n, dtype=np.float64)
+        self.puxadas_totais = np.zeros(self.n, dtype=np.int64)
+
+    def __len__(self):
+        return self.n
+
+    # ------------------------------------------------------------------ leitura
+    def visitas(self):
+        """Contagem **descontada** por braço — é esta que entra no denominador do bônus."""
+        return self.contagens.copy()
+
+    def valores(self):
+        """Média descontada por braço. `NaN` onde ainda não há puxadas suficientes."""
+        with np.errstate(invalid="ignore", divide="ignore"):
+            v = self.somas / self.contagens
+        return np.where(self.contagens >= self.min_puxadas, v, np.nan)
+
+    def variancias(self):
+        """Variância descontada por braço, `E[r²] − E[r]²`, recortada em zero."""
+        with np.errstate(invalid="ignore", divide="ignore"):
+            m = self.somas / self.contagens
+            m2 = self.somas2 / self.contagens
+        var = np.where(self.contagens >= 2.0, m2 - m * m, np.nan)
+        return np.maximum(var, 0.0)
+
+    def score(self):
+        """`μ_k + β·√(log(n)/N_k · min(1/4, V_k))` — o UCB-Tuned descontado.
+
+        Um braço sem puxada entra com o **melhor** valor observado, não com a média: é o
+        otimismo diante da incerteza, e sem ele um braço de valor `NaN` sumiria do `argmax`
+        por mais alto que fosse o bônus.
+        """
+        v = self.valores()
+        n = self.visitas()
+        total = max(n.sum(), 1.0)
+        escala = self._escala()
+
+        if self.normalizar:
+            v = self._normaliza(v, escala)
+        finitos = v[np.isfinite(v)]
+        v = np.where(np.isfinite(v), v, finitos.max() if finitos.size else 0.0)
+
+        # `log(total)` e não `log(1 + total)`: com `total < 1` o logaritmo é negativo e a
+        # raiz viraria NaN. O piso em 1 é o que o UCB1 faz no primeiro passo.
+        logn = np.log(max(total, np.e))
+        denom = np.maximum(n, 1e-9)
+        var = self.variancias()
+        if self.normalizar:
+            var = var / max(escala, 1e-12) ** 2
+        var = np.where(np.isfinite(var), var, 0.25)
+        v_tuned = np.minimum(0.25, var + np.sqrt(2.0 * logn / denom))
+        return v + self.beta * np.sqrt(logn / denom * v_tuned)
+
+    def distribuicao(self):
+        """`(1−ε)·1{k = argmax score} + ε/K` — a distribuição de seleção ε-gulosa."""
+        s = self.score()
+        p = np.full(self.n, self.epsilon / self.n)
+        p[int(np.argmax(s))] += 1.0 - self.epsilon
+        return p
+
+    # ------------------------------------------------------------------ escolha
+    def amostrar(self, tamanho=None):
+        """Sorteia braços da política ε-gulosa. `tamanho=None` devolve um inteiro."""
+        return self.rng.choice(self.n, size=tamanho, p=self.distribuicao())
+
+    def guloso(self):
+        """O braço do `argmax` — o que os *evaluators* do paper consultam."""
+        return int(np.argmax(self.score()))
+
+    # -------------------------------------------------------------- atualização
+    def registrar(self, braco, retorno):
+        """Desconta o histórico inteiro e credita `retorno` ao braço `braco`.
+
+        O desconto é aplicado a **todos** os braços, e não só ao escolhido: é o que faz a
+        contagem de um braço não escolhido encolher com o tempo e o bônus dele voltar a
+        crescer. Descontar só o braço puxado seria o contrário do que o esquecimento
+        precisa fazer.
+        """
+        b = int(braco)
+        r = float(retorno)
+        self.contagens *= self.gamma
+        self.somas *= self.gamma
+        self.somas2 *= self.gamma
+        self.contagens[b] += 1.0
+        self.somas[b] += r
+        self.somas2[b] += r * r
+        self.puxadas_totais[b] += 1
+
+    def registrar_lote(self, bracos, retornos):
+        for b, r in zip(np.asarray(bracos).ravel(), np.asarray(retornos).ravel()):
+            self.registrar(b, r)
+
+    # ---------------------------------------------------------------- relatório
+    def resumo(self):
+        """As mesmas chaves `mab_*` do `BanditUCB` — a curva não precisa saber qual é qual."""
+        p = self.distribuicao()
+        v = self.valores()
+        finitos = np.isfinite(v)
+        top = int(np.argmax(p))
+        escala = self._escala()
+        return {
+            "mab_entropia": float(-(p * np.log(p + 1e-12)).sum()),
+            "mab_entropia_max": float(np.log(self.n)),
+            "mab_braco_top": top,
+            "mab_p_top": float(p.max()),
+            "mab_valor_top": float(v[top]) if finitos[top] else float("nan"),
+            "mab_bracos_visitados": int(finitos.sum()),
+            "mab_sinal_ruido": float(
+                (np.nanmax(v) - np.nanmin(v)) / escala) if (
+                    finitos.sum() >= 2 and escala > 0) else float("nan"),
+        }
+
+    def _escala(self):
+        """A régua do que é diferença real entre braços: o maior entre o intervalo
+        observado e ~2 erros padrão combinados. Mesmo papel do `_ruido` do `BanditUCB`."""
+        v = self.valores()
+        finitos = v[np.isfinite(v)]
+        intervalo = float(finitos.max() - finitos.min()) if finitos.size >= 2 else 0.0
+        var = self.variancias()
+        n = np.maximum(self.contagens, 1.0)
+        sems = np.sqrt(np.where(np.isfinite(var), var, 0.0) / n)
+        ruido = float(sems[self.contagens >= 2.0].mean()) if (self.contagens >= 2.0).any() \
+            else 0.0
+        return max(intervalo, 2.0 * ruido, 1e-12)
+
+    def _normaliza(self, v, escala):
+        finitos = v[np.isfinite(v)]
+        if finitos.size == 0:
+            return np.zeros_like(v)
+        lo = finitos.min()
+        return (v - lo) / escala
+
+
+class PopulacaoDeBandits:
+    """O conjunto de MABs do §4.2, em vez de um bandit só — o terceiro desvio, revogado.
+
+    **O que o paper faz.** «As for the nonstationary problem, we are inspired from GDI,
+    which ensembles several MAB with different learning rates and discretization accuracy.
+    We can extend to handle the nonstationary problem by jointly training a population of
+    bandits from very exploratory to purely exploitative (i.e., different `c` of the UCB
+    item, similar to the policy population of Agent57). Moreover, we will periodically
+    replace the members of the MAB population to ease the nonstationary problem further.»
+
+    **O que este repositório fazia.** Um `BanditUCB` com janela deslizante, e a
+    justificativa escrita no §2.3 era que a janela já trata a não-estacionariedade que
+    importa e que o conjunto acrescentaria uma meta-meta-seleção indistinguível de ruído.
+
+    A justificativa não sobreviveu à medição. Duas execuções da mesma configuração e da
+    mesma semente deram 24,82 e 61,35, e o que as separou foi **qual braço o bandit
+    escolheu**: a boa fixou em `ω≈π1` (a política avaliada) e a ruim em `ω≈π2` (outra).
+    Um bandit só, com um `c` só, é um ponto único de falha — se ele se prende no braço
+    errado cedo, a execução inteira treina a política avaliada com dados de outra. Um
+    conjunto com `c` diferentes não escolhe todos o mesmo braço errado ao mesmo tempo.
+
+    Como funciona
+    -------------
+    * `n_membros` bandits sobre os **mesmos** braços, com `c` em progressão geométrica de
+      `c_min` (quase guloso) a `c_max` (muito exploratório) **e janelas diferentes**;
+    * cada episódio sorteia **qual membro decide** e depois o braço pela distribuição dele;
+    * **todos** os membros registram todo retorno — a evidência é compartilhada, só a
+      leitura dela difere;
+    * a cada `troca_a_cada` registros, o membro mais concentrado é reinicializado com um
+      `c` novo. É a substituição periódica do §4.2 — **desligada por padrão**, porque foi
+      medida piorando o resultado (ver abaixo).
+
+    Por que a janela também varia
+    -----------------------------
+    A primeira versão desta classe dava aos membros apenas `c` diferente, e ela ficou
+    **mais** concentrada que um bandit só no caso que importa — o de braços empatados.
+    O motivo é que todos os membros veem os mesmos retornos: com a mesma janela, as
+    estimativas de valor são *idênticas*, e o que os separa é só o bônus de exploração.
+    Membros quase perfeitamente correlacionados não diversificam nada, e os de `c` baixo
+    puxam a média para o pico.
+
+    O paper pede «different learning rates **and** discretization accuracy», e a janela é a
+    taxa de aprendizado deste bandit: ela decide quanto passado entra na média. Com janelas
+    diferentes sobre o mesmo fluxo, o membro curto reage ao que acabou de acontecer e o
+    longo segura a estimativa — e aí as estimativas de fato diferem, que é a condição para
+    o conjunto valer o que custa.
+
+    O que foi medido antes de gastar GPU
+    ------------------------------------
+    Em bancada, contra um `BanditUCB` só, com o mesmo fluxo de retornos:
+
+    | cenário | bandit único | conjunto (4) |
+    |---|---|---|
+    | **não-estacionário** (o braço bom muda de fase) — acerto médio | 0,673 | 0,676 |
+    | o mesmo, com substituição periódica ligada | — | **0,592** |
+    | **trava no braço errado**: 3 braços quase empatados, 12 sementes | 11/12 | **12/12** |
+
+    Duas conclusões, e a primeira é contra a própria justificativa do paper. A
+    não-estacionariedade **não** é o que o conjunto resolve aqui, porque a janela
+    deslizante do `BanditUCB` já a trata — o argumento original da §2.3 sobrevive ao
+    próprio teste. E a substituição periódica *piora*, porque reciclar um membro joga fora
+    a evidência que ele acumulou; por isso `troca_a_cada` vem **desligado** por padrão,
+    apesar de o §4.2 pedi-la.
+
+    O que o conjunto resolve é **trava**: com braços quase empatados, um bandit só às vezes
+    fixa no errado e não sai mais. Foi exatamente a falha observada — duas execuções da
+    mesma semente, uma fixando em `ω≈π1` (61,35) e a outra em `ω≈π2` (24,82).
+
+    A interface é a do `BanditUCB` de propósito: o LBC troca um pelo outro sem saber.
+    """
+
+    def __init__(self, n_bracos, c_min=0.25, c_max=4.0, n_membros=4, janela=64,
+                 temperatura=0.25, min_puxadas=8, piso_uniforme=0.1, troca_a_cada=0,
+                 janela_espalha=4.0, rng=None):
+        if int(n_membros) < 1:
+            raise ValueError("uma população precisa de pelo menos um bandit")
+        if not 0 < c_min <= c_max:
+            raise ValueError("é preciso 0 < c_min <= c_max")
+        self.n = int(n_bracos)
+        self.rng = rng if rng is not None else np.random.default_rng(0)
+        self.c_min, self.c_max = float(c_min), float(c_max)
+        self.troca_a_cada = int(troca_a_cada)
+        self._registros = 0
+        self.janela = int(janela)
+        self.janela_espalha = float(janela_espalha)
+        self._comum = dict(temperatura=temperatura, min_puxadas=min_puxadas,
+                           piso_uniforme=piso_uniforme)
+        n = int(n_membros)
+        # `c` sobe enquanto a janela desce: o membro guloso é o que tem memória longa
+        # (estimativa estável, decide com confiança) e o exploratório é o de memória curta
+        # (reage ao que acabou de acontecer). É o pareamento que mais descorrelaciona.
+        cs = np.geomspace(c_min, c_max, n) if n > 1 else np.array([c_min])
+        js = (np.geomspace(janela * np.sqrt(janela_espalha),
+                           janela / np.sqrt(janela_espalha), n).round().astype(int)
+              if n > 1 and janela_espalha > 1 else np.full(n, janela, dtype=int))
+        self.janelas = np.maximum(js, 8)
+        self.membros = [
+            BanditUCB(n_bracos, c=float(c), janela=int(j),
+                      rng=np.random.default_rng(self.rng.integers(1 << 31)),
+                      **self._comum)
+            for c, j in zip(cs, self.janelas)
+        ]
+
+    def __len__(self):
+        return self.n
+
+    # ------------------------------------------------------------------ leitura
+    def valores(self):
+        """Média dos valores entre os membros — todos veem os mesmos retornos, então isto
+        difere do valor de um membro só apenas onde `min_puxadas` ainda não foi atingido."""
+        v = np.array([m.valores() for m in self.membros], dtype=np.float64)
+        # `nanmean` de uma coluna toda-NaN avisa e devolve NaN; NaN é a resposta certa
+        # (braço sem `min_puxadas` em nenhum membro não tem valor estimado), o aviso é que
+        # não é. Ver `BanditUCB.valores`.
+        with np.errstate(invalid="ignore"):
+            vivos = np.isfinite(v).any(axis=0)
+            saida = np.full(v.shape[1], np.nan)
+            if vivos.any():
+                saida[vivos] = np.nanmean(v[:, vivos], axis=0)
+        return saida
+
+    def visitas(self):
+        return self.membros[0].visitas()
+
+    def distribuicao(self):
+        """A mistura uniforme das distribuições dos membros — é ela que o ensemble
+        realiza, já que cada episódio sorteia um membro para decidir."""
+        return np.mean([m.distribuicao() for m in self.membros], axis=0)
+
+    # ------------------------------------------------------------------ escolha
+    def amostrar(self, tamanho=None):
+        """Sorteia o membro que decide, e então o braço pela distribuição dele."""
+        n = 1 if tamanho is None else int(tamanho)
+        quem = self.rng.integers(0, len(self.membros), size=n)
+        saida = np.empty(n, dtype=np.int64)
+        for i, m in enumerate(self.membros):
+            sel = quem == i
+            if sel.any():
+                saida[sel] = m.amostrar(int(sel.sum()))
+        return int(saida[0]) if tamanho is None else saida
+
+    # -------------------------------------------------------------- atualização
+    def registrar(self, braco, retorno):
+        for m in self.membros:
+            m.registrar(braco, retorno)
+        self._registros += 1
+        self._talvez_trocar()
+
+    def registrar_lote(self, bracos, retornos):
+        b = np.asarray(bracos).ravel(); r = np.asarray(retornos).ravel()
+        for m in self.membros:
+            m.registrar_lote(b, r)
+        self._registros += b.size
+        self._talvez_trocar()
+
+    def _talvez_trocar(self):
+        """Substituição periódica (§4.2): o membro mais concentrado — o que já decidiu —
+        recomeça com um `c` novo. Quem decidiu cedo é justamente quem pode ter decidido
+        sobre ruído, e é o candidato certo a ser reciclado."""
+        if self.troca_a_cada <= 0 or len(self.membros) < 2:
+            return
+        if self._registros < self.troca_a_cada:
+            return
+        self._registros = 0
+        ent = [float(-(p * np.log(p + 1e-12)).sum())
+               for p in (m.distribuicao() for m in self.membros)]
+        alvo = int(np.argmin(ent))
+        c_novo = float(np.exp(self.rng.uniform(np.log(self.c_min), np.log(self.c_max))))
+        self.membros[alvo] = BanditUCB(
+            self.n, c=c_novo, janela=int(self.janelas[alvo]),
+            rng=np.random.default_rng(self.rng.integers(1 << 31)), **self._comum)
+
+    # ---------------------------------------------------------------- relatório
+    def resumo(self):
+        """As mesmas chaves do `BanditUCB`, mais duas sobre o conjunto.
+
+        `mab_discordancia` é a entropia da distribuição **média** menos a média das
+        entropias: zero quer dizer que todos os membros querem o mesmo braço, e alto quer
+        dizer que eles discordam — que é exatamente a diversificação pela qual o conjunto
+        existe. Um conjunto com discordância zero é um bandit só, caro.
+        """
+        p = self.distribuicao()
+        v = self.valores()
+        finitos = np.isfinite(v)
+        ent_media = float(-(p * np.log(p + 1e-12)).sum())
+        ents = [float(-(q * np.log(q + 1e-12)).sum())
+                for q in (m.distribuicao() for m in self.membros)]
+        return {
+            "mab_entropia": ent_media,
+            "mab_entropia_max": float(np.log(self.n)),
+            "mab_braco_top": int(np.argmax(p)),
+            "mab_p_top": float(p.max()),
+            "mab_valor_top": float(v[np.argmax(p)]) if finitos[np.argmax(p)] else float("nan"),
+            "mab_bracos_visitados": int(finitos.sum()),
+            "mab_sinal_ruido": self.membros[0].resumo()["mab_sinal_ruido"],
+            "mab_membros": len(self.membros),
+            "mab_janelas": f"{int(self.janelas.min())}-{int(self.janelas.max())}",
+            "mab_discordancia": ent_media - float(np.mean(ents)),
+        }

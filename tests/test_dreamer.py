@@ -23,7 +23,7 @@ from snakeai.nets.dreamer import (CANAIS_BINARIOS, PRESETS_DREAMER, CelulaRecorr
                                   amostra_straight_through, bins_simetricos,
                                   build_cabecas, build_decoder, build_encoder,
                                   de_two_hot, erro_de_reconstrucao, symexp, symlog,
-                                  two_hot, unimix)
+                                  two_hot, unimix, unimix_acoes)
 from snakeai.plot import ORDEM_ALGORITMOS, familia_de
 
 
@@ -336,6 +336,84 @@ def test_evaluate_calls_the_hook_when_the_policy_has_one():
     assert stats["episodes"] == 20
 
 
+def test_evaluate_zera_o_latente_na_entrada():
+    """Cada `evaluate` abre um `VecSnake` novo — a política tem que começar sem memória.
+
+    `_garante` só zerava o estado quando o **tamanho** do lote mudava, e o `verdict` roda
+    **três** avaliações seguidas com o mesmo objeto de política e o mesmo número de
+    ambientes. Da segunda em diante, o primeiro episódio começava com o `(h, z)` do último
+    episódio da avaliação anterior — um número mais baixo por defeito de medição, no lugar
+    exato onde o Dreamer já é suspeito de ser subestimado.
+
+    A prova não pode ser "os logits se repetem": o latente do Dreamer é **amostrado**, e
+    duas avaliações não dão o mesmo número nem partindo do mesmo estado. São duas
+    afirmações separadas — que `evaluate` chama o gancho antes do primeiro passo, e que o
+    gancho de fato zera o estado.
+    """
+    from snakeai.eval import evaluate
+
+    ag = DreamerV3(cfg())
+    pol = ag.politica()
+    eventos = []
+
+    def chamador(obs, mask):
+        eventos.append("passo")
+        return pol(obs, mask)
+
+    chamador.apos_passo = pol.apos_passo
+    chamador.reiniciar = lambda: (eventos.append("reiniciar"), pol.reiniciar())[1]
+
+    evaluate(chamador, episodes=10, num_envs=10, max_steps=200, seed=123)
+    assert eventos[0] == "reiniciar", (
+        "`evaluate` não zerou a política antes do primeiro passo: " + str(eventos[:3]))
+    assert eventos.count("reiniciar") == 1, "zerou no meio da avaliação"
+
+    # e o gancho zera de verdade: depois da avaliação o latente andou
+    assert float(np.abs(pol.h.numpy()).max()) > 0.0
+    pol.reiniciar()
+    assert pol.n is None
+    pol._garante(10)
+    assert float(np.abs(pol.h.numpy()).max()) == 0.0
+    assert float(np.abs(pol.z.numpy()).max()) == 0.0
+    assert pol.first.all(), "o `first` do RSSM não voltou a marcar início de episódio"
+
+
+def test_evaluate_nao_exige_o_reiniciar():
+    """O gancho é opcional: quem não tem estado não precisa expor nada."""
+    from snakeai.eval import evaluate
+
+    ag = DreamerV3(cfg())
+    pol = ag.politica()
+
+    def sem_gancho(obs, mask):
+        return pol(obs, mask)
+    sem_gancho.apos_passo = pol.apos_passo
+    assert not hasattr(sem_gancho, "reiniciar")
+    stats, _ = evaluate(sem_gancho, episodes=10, num_envs=10, max_steps=500)
+    assert stats["episodes"] == 10
+
+
+def test_o_ator_do_dreamer_exporta():
+    """`self.model` do Dreamer é o **ator**, e o ator recebe `(B, deter + dim_z)`.
+
+    A sondagem do exportador era fixa em `(1, b, b, canais)`; com `canais_do_modelo`
+    devolvendo 1.280 para o ator, ela montava um `(1, 10, 10, 1280)` que ele recusa. O
+    `ValueError` chegava na **penúltima célula** do `09_dreamerv3`, depois do treino
+    inteiro. Ver `snakeai.export.entradas_de_sondagem`.
+    """
+    import tempfile                                            # noqa: PLC0415
+
+    from snakeai.export import export_model                    # noqa: PLC0415
+
+    ag = DreamerV3(cfg())
+    com_memoria = hasattr(ag.politica(), "apos_passo")
+    with tempfile.TemporaryDirectory() as d:
+        rel = export_model(ag.model, out_dir=d, formatos=("fp32",),
+                           validar=not com_memoria)
+    assert rel["tf_ms"] > 0.0 and rel["fp32_ms"] > 0.0
+    assert rel["entradas"] == [[ag.dim_estado]]
+
+
 def test_evaluate_still_works_for_memoryless_policies():
     """A extensão do `evaluate` não pode exigir o gancho de quem não tem estado."""
     from snakeai.eval import evaluate
@@ -428,14 +506,18 @@ def test_dreamed_steps_after_a_predicted_death_get_zero_weight():
     """Depois de uma morte imaginada o rollout continua rodando, mas aqueles estados não
     existem. Treinar ator e crítico neles é ensinar sobre um mundo que não há.
 
-    O peso é o produto acumulado da continuação prevista, deslocado de um: o primeiro passo
-    sempre conta (ele é o estado de partida, que veio do posterior e é real), e a partir daí
-    cada passo herda a probabilidade de ter sobrevivido aos anteriores.
+    O peso é `cumprod(γ·c)/γ` sobre a continuação deslocada de um: o primeiro passo sempre
+    conta (ele é o estado de partida, que veio do posterior e é real), e a partir daí cada
+    passo herda γ vezes a probabilidade de ter sobrevivido aos anteriores. É a forma da
+    referência (`models/dreamer_model.py:262`); o γ daqui desconta **entre** passos
+    imaginados na média da perda, que é grandeza diferente do γ de dentro do retorno λ.
     """
+    g = 0.9
     cont = tf.constant([[1.0], [1.0], [0.0], [1.0], [1.0]])
-    pesos = tf.math.cumprod(
-        tf.concat([tf.ones_like(cont[:1]), cont[:-1]], axis=0), axis=0).numpy()[:, 0]
-    np.testing.assert_allclose(pesos, [1.0, 1.0, 1.0, 0.0, 0.0])
+    pesos = (tf.math.cumprod(
+        g * tf.concat([tf.ones_like(cont[:1]), cont[:-1]], axis=0), axis=0) / g).numpy()[:, 0]
+    np.testing.assert_allclose(pesos, [1.0, g, g ** 2, 0.0, 0.0], rtol=1e-6)
+    assert pesos[0] == 1.0, "o estado de partida é real e pesa 1"
 
 
 def test_the_dream_weights_appear_in_the_stats():
@@ -549,3 +631,342 @@ def test_the_evaluation_policy_uses_the_same_graph():
     oficial custaria mais que um pedaço do treino."""
     pol = DreamerV3(cfg()).politica()
     assert isinstance(pol._grafo, tf.types.experimental.GenericFunction)
+
+
+# ======================================================================================
+# Os seis desvios do canônico que `docs/DREAMERV3.md` mediu contra o
+# `sven1977/dreamer_v3`. Um teste por desvio — o que falha no código anterior — mais um
+# contrapeso onde o desvio era de gradiente e não de valor, porque nesses o número
+# reportado era o mesmo dos dois lados e só a derivada mudava.
+# ======================================================================================
+
+# ------------------------------------------------------------- §2.1 free bits
+def test_free_bits_clip_each_element_and_not_the_mean():
+    """`maximum(1, mean(kl))` não é free bits — é um interruptor.
+
+    A referência clipa **cada elemento** (`losses/world_model_losses.py:118-146`), para
+    desligar o termo onde ele já está bem minimizado. Clipando a média, um lote em que quase
+    todo elemento já convergiu e um só ainda tem KL alta vira uma **constante**: a perda não
+    depende mais de nenhum logit, e o gradiente é exatamente zero. O modelo para de aprender
+    a prever sem que nada indique isso — e é o oposto do que o piso deveria fazer.
+    """
+    uniforme = [[0.25, 0.25, 0.25, 0.25]]
+    q = tf.Variable(tf.math.log(tf.constant([uniforme] * 3 + [[[.97, .01, .01, .01]]])))
+    p = tf.math.log(tf.constant([uniforme] * 4))
+
+    with tf.GradientTape(persistent=True) as tape:
+        kl = DreamerV3._kl(q, p)                    # (4,) — três zeros e um ~1,22
+        na_media = tf.maximum(1.0, tf.reduce_mean(kl))          # como era
+        elemento = tf.reduce_mean(tf.maximum(1.0, kl))          # como a referência faz
+
+    assert float(tf.reduce_mean(kl)) < 1.0 < float(kl[3]), "o cenário é o que importa aqui"
+    assert float(na_media) == pytest.approx(1.0), "clipando a média, a perda é constante"
+    assert float(elemento) > float(na_media)
+
+    g_media = tape.gradient(na_media, q)
+    g_elemento = tape.gradient(elemento, q)
+    assert g_media is None or float(tf.reduce_max(tf.abs(g_media))) == 0.0, \
+        "clipando a média o gradiente some por completo"
+    assert float(tf.reduce_max(tf.abs(g_elemento))) > 0.0, \
+        "elemento a elemento, quem ainda está acima do piso continua sendo treinado"
+
+
+def test_the_world_model_loss_uses_the_elementwise_free_bits():
+    """O contrapeso do teste acima, no caminho de verdade: com `kl_free` altíssimo, a KL
+    reportada tem que saturar **no piso**, e não em algo abaixo dele."""
+    ag = DreamerV3(cfg(kl_free=50.0))
+    for _ in range(3):
+        st = ag.iterate()
+    assert st["kl_dyn"] == pytest.approx(50.0, rel=1e-3)
+    assert st["kl_rep"] == pytest.approx(50.0, rel=1e-3)
+
+
+# ------------------------------------------- §2.2 o alvo vem do crítico rápido
+def _fixa_o_valor(critico, bins, valor):
+    """Empurra toda a massa do crítico para o bin de `symlog(valor)`, seja qual for o estado."""
+    saida = [c for c in critico.layers if c.name.endswith("_out")][-1]
+    saida.bias.assign(20.0 * two_hot(symlog(tf.constant([float(valor)])), bins)[0])
+
+
+def test_the_lambda_returns_come_from_the_fast_critic_not_from_the_ema():
+    """Bootstrapar do crítico lento é DreamerV2.
+
+    Na v3 o alvo do retorno λ e o baseline da vantagem saem do crítico **rápido**
+    (`training/train_one_step.py:160-167`; `losses/actor_loss.py`), e a EMA aparece num lugar
+    só: o regularizador da perda do crítico. Com `critico_ema = 0,98`, usar o lento como alvo
+    custa ~50 atualizações de defasagem — silenciosas, porque o número continua finito e a
+    curva continua subindo, só que mais devagar.
+
+    O teste separa as duas redes por um valor absurdo e olha para quem o retorno obedece.
+    """
+    ag = DreamerV3(cfg(horizonte=3, gamma=1.0))
+    estado0 = tf.zeros([8, ag.dim_estado])
+    base = float(ag._perda_ator_critico(estado0)[2]["retorno"])
+    assert abs(base) < 1.0, "os dois críticos nascem em zero"
+
+    _fixa_o_valor(ag.critico_alvo, ag.bins, 50.0)
+    so_a_ema = float(ag._perda_ator_critico(estado0)[2]["retorno"])
+    assert abs(so_a_ema - base) < 1.0, "mexer só na EMA não pode mover o alvo do retorno"
+
+    _fixa_o_valor(ag.critico, ag.bins, 50.0)
+    com_o_rapido = float(ag._perda_ator_critico(estado0)[2]["retorno"])
+    # não 50: a cabeça de continuação nasce em `sigmoid(0) = 0,5`, e o retorno λ desconta por
+    # ela a cada passo imaginado — com `H = 3` isso corta o valor do fim em ~4×. O que o
+    # teste afirma é a **fonte** do alvo, e 12 contra 0 já é inequívoco.
+    assert com_o_rapido > 5.0, "o retorno tem que seguir o crítico rápido"
+
+
+# ------------------------------------------------------ §2.3 a EMA nasce igual
+def test_the_slow_critic_starts_as_a_copy_of_the_fast_one():
+    """`init_ema()` da referência (`models/critic_network.py:84-91`).
+
+    Sem a cópia, os dois nascem de sorteios independentes e só convergem pela EMA — ~200
+    atualizações com `d = 0,98`. Nesse período o regularizador do crítico puxa para uma rede
+    aleatória que não tem relação nenhuma com a que está sendo treinada.
+    """
+    ag = DreamerV3(cfg())
+    for a, b in zip(ag.critico_alvo.get_weights(), ag.critico.get_weights()):
+        np.testing.assert_allclose(a, b)
+
+    # e continua sendo uma EMA, não um alias: um passo de treino tem que separá-las
+    for _ in range(3):
+        ag.iterate()
+    assert any(not np.allclose(a, b) for a, b in
+               zip(ag.critico_alvo.get_weights(), ag.critico.get_weights()))
+
+
+# ------------------------------------------------------- §2.4 unimix no ator
+def test_unimix_reaches_the_actor_without_leaking_onto_an_illegal_action():
+    """A mistura de 1% é uniforme **sobre as ações legais**, e não sobre as três.
+
+    O paper manda aplicá-la também na rede do ator, e a referência faz exatamente isso
+    (`models/actor_network.py:82-95`). Aqui não chegava, e o log da execução de 5 M mostra o
+    preço: a entropia do sonho caiu para 0,19 (de um máximo de 1,099) antes dos 550 mil
+    passos e ficou lá — o ator se comprometeu enquanto o modelo do mundo ainda era ruim.
+
+    A diferença em relação à referência é a máscara: misturar uniforme sobre as **três**
+    ações poria 1% de massa num movimento que mata no passo seguinte.
+    """
+    logits = tf.constant([[10.0, 0.0, -10.0]])
+    mask = tf.constant([[True, True, False]])
+    p = tf.exp(unimix_acoes(logits, mask, 0.01)).numpy()[0]
+
+    assert p[2] == 0.0, "a ação ilegal tem que continuar com massa exatamente zero"
+    assert p.sum() == pytest.approx(1.0, abs=1e-5)
+    assert p[1] == pytest.approx(0.01 / 2, rel=0.05), "mistura/|legais| na ação quase morta"
+
+    sem_mistura = tf.nn.softmax(tf.where(mask, logits, -1e9)).numpy()[0]
+    assert sem_mistura[1] < 1e-4 < p[1], "é isto que a mistura conserta"
+    assert int(np.argmax(p)) == int(np.argmax(sem_mistura)), \
+        "uniforme sobre as legais não muda o argmax — a avaliação gulosa mede a mesma coisa"
+
+
+def test_the_dream_actor_keeps_a_floor_of_entropy():
+    """O efeito no lugar onde ele importa: por mais saturado que o ator fique, a entropia do
+    sonho não pode ir a zero, senão a REINFORCE deixa de receber gradiente das outras ações."""
+    ag = DreamerV3(cfg())
+    saida = [c for c in ag.ator.layers if c.name.endswith("_out")][-1]
+    saida.bias.assign(tf.constant([50.0, -50.0, -50.0]))
+    ent = float(tf.reduce_mean(ag._sonha(tf.zeros([64, ag.dim_estado]))[2]))
+    # sem a mistura, `softmax([50, -50, -50])` dá entropia da ordem de 1e-42
+    assert ent > 1e-3, "com o ator saturado e sem unimix, a entropia zera"
+
+
+# --------------------------------------- §2.5 a fome não treina a cabeça de recompensa
+def _lote_de_teste(ag, B=2, trunc=0.0, rew=-0.5):
+    T = ag.cfg.seq_len
+    return {
+        "obs": tf.zeros([B, T, ag.cfg.board_size, ag.cfg.board_size, N_CHANNELS]),
+        "act": tf.zeros([B, T], tf.int32),
+        "rew": tf.fill([B, T], float(rew)),
+        "cont": tf.ones([B, T]),
+        "first": tf.zeros([B, T], tf.bool),
+        "mask": tf.ones([B, T, N_ACTIONS], tf.bool),
+        "trunc": tf.fill([B, T], float(trunc)),
+    }
+
+
+def test_starved_steps_are_excluded_from_the_reward_target():
+    """A `−0,5` da fome (`vec_snake.py:307`) tem uma causa que a observação não carrega.
+
+    A cabeça de recompensa é condicionada em `(s, a)` e não vê o relógio: para ela, estados
+    visualmente idênticos rendem `0` quase sempre e `−0,5` de vez em quando, sem causa. Ela
+    aprende o único ajuste possível — um risco negativo constante espalhado por todo o espaço
+    de estados. O `cont` já estava protegido; a recompensa não estava.
+    """
+    ag = DreamerV3(cfg())
+    _, so_fome, _ = ag._perda_modelo(_lote_de_teste(ag, trunc=1.0))
+    _, sem_fome, _ = ag._perda_modelo(_lote_de_teste(ag, trunc=0.0))
+    assert float(so_fome["rec"]) == 0.0, "um lote todo truncado não treina a cabeça"
+    assert float(sem_fome["rec"]) > 0.0
+
+    # e o resto da perda continua valendo: a observação do passo truncado é real
+    assert float(so_fome["recon"]) > 0.0 and float(so_fome["cont"]) > 0.0
+
+
+def test_the_buffer_keeps_truncation_separate_from_continuation():
+    """Três campos, três significados: `first` é fronteira, `cont` é terminação, `trunc` é
+    truncamento. Colapsar dois deles num só é o §2.13 do `REVISAO_ALGORITMOS.md` — o defeito
+    que custou o Rainbow inteiro — em outro arquivo."""
+    b = SequenceBuffer(1, 20, (1,), 3, seed=0)
+    for t in range(12):
+        fome = t == 5
+        b.add(np.zeros((1, 1), np.float32), np.zeros(1, np.int32), np.zeros(1, np.float32),
+              np.ones(1, np.float32),                       # cont=1: o episódio continuaria
+              np.array([t == 6]),                           # mas a fronteira é no passo 6
+              np.ones((1, 3), bool),
+              np.array([1.0 if fome else 0.0], np.float32))
+    assert b.trunc[0, 5] == 1.0 and b.cont[0, 5] == 1.0 and not b.first[0, 5]
+    assert b.first[0, 6] and b.trunc[0, 6] == 0.0
+    assert b.sample(4, 6)["trunc"].shape == (4, 6)
+
+
+def test_the_buffer_still_accepts_a_caller_that_ignores_truncation():
+    """O campo é opcional: quem não trunca não precisa saber que ele existe."""
+    b = SequenceBuffer(2, 10, (1,), 3)
+    b.add(np.zeros((2, 1), np.float32), np.zeros(2, np.int32), np.zeros(2, np.float32),
+          np.ones(2, np.float32), np.zeros(2, bool), np.ones((2, 3), bool))
+    assert b.trunc[:, 0].tolist() == [0.0, 0.0]
+
+
+# ------------------------------------------------------- §2.6 norma global
+def test_the_optimizers_clip_the_global_norm_and_not_each_tensor():
+    """`clipnorm` do Keras corta **cada tensor separadamente**, e 100 por tensor não morde em
+    rede nenhuma deste repositório: o limite estava inativo. A norma global de um RSSM
+    desenrolado por `seq_len` passos, essa sim passa de 100 — e é ela que a referência clipa
+    (`training/train_one_step.py:82,216-227`).
+    """
+    ag = DreamerV3(cfg())
+    for opt in (ag.opt_modelo, ag.opt_ator, ag.opt_critico):
+        assert opt.global_clipnorm == ag.cfg.max_grad_norm
+        assert opt.clipnorm is None
+
+
+def test_the_world_model_and_the_actor_critic_use_different_epsilons():
+    """A referência usa `1e-8` no modelo do mundo e `1e-5` no ator e no crítico
+    (`models/world_model.py:124` contra `models/actor_network.py:60`), e Adam **puro** — não
+    AdamW: decaimento de peso contínuo sobre uma recorrência não é neutro e não estava
+    declarado como desvio em lugar nenhum."""
+    ag = DreamerV3(cfg())
+    assert ag.cfg.optimizer == "adam"
+    assert float(ag.opt_modelo.epsilon) == pytest.approx(1e-8)
+    assert float(ag.opt_ator.epsilon) == float(ag.opt_critico.epsilon) == pytest.approx(1e-5)
+    assert not hasattr(ag.opt_modelo, "weight_decay") or not ag.opt_modelo.weight_decay
+
+
+# --------------------------------------------------------- §1 orçamento de gradiente
+def test_the_default_budget_matches_what_the_5m_run_showed_was_missing():
+    """A execução de 5 M com razão 4 fechou em 36,98 com a curva de avaliação **linear até o
+    último ponto** (33,9 → 36,4 → 36,98). Uma curva que não dobra no fim do orçamento não
+    terminou de aprender: ficou sem atualizações. Todos os `examples/*.yaml` da referência
+    usam 512 ou 1024.
+    """
+    c = DreamerV3Config()
+    assert c.train_ratio >= 16.0
+    passos_de_gradiente = 5_000_000 / (c.collect_steps * c.num_envs) * c.train_steps
+    assert passos_de_gradiente > 100_000, f"só {passos_de_gradiente:.0f} atualizações"
+    # e a memória não pode crescer junto: o produto é o que importa, não o fator
+    assert c.num_envs * c.memory_size == pytest.approx(512_000, rel=0.1)
+
+
+# ======================================================================================
+# §7 do `docs/DREAMERV3.md` — o que sobrou do paper depois dos seis desvios.
+# Tudo aqui é **braço de ablação** (`91_dreamerv3_ablacoes`): o padrão continua sendo o
+# que produziu 64,37, e estes testes existem para garantir isso — que os knobs novos
+# nascem desligados e que ligá-los constrói e treina.
+# ======================================================================================
+
+def test_the_paper_arms_are_all_off_by_default():
+    """O braço principal não pode mudar de comportamento porque uma ablação foi escrita.
+
+    A execução de 64,37 é o controle das seis que vêm depois; se o padrão andar junto, não
+    há contra o que comparar e as duas curvas viram anedota.
+    """
+    c = DreamerV3Config()
+    assert c.preset == "dreamer_small", "o latente 32×32 é braço, não padrão"
+    assert c.norma == "grupo"
+    assert c.pre_gru_normalizado is False
+    assert c.max_grad_norm_modelo == c.max_grad_norm == 100.0
+
+
+def test_the_world_model_gets_its_own_gradient_clip():
+    """`world_model_grad_clip = 1000` contra `actor/critic = 100`
+    (`ref:run_experiment.py:246-250`).
+
+    Aqui os três herdavam 100 — que era inofensivo enquanto o `clipnorm` do Keras cortava
+    por tensor e nunca mordia, e passou a ser um limite de verdade quando virou norma
+    global. Medido no lote do contrato: a norma do modelo do mundo fica em 384 (mín. 277,
+    máx. 649) e **100% dos passos** batem em 100; o ator fica em 0,2 e o crítico em 2,6.
+    """
+    ag = DreamerV3(cfg(max_grad_norm_modelo=1000.0))
+    assert ag.opt_modelo.global_clipnorm == 1000.0
+    assert ag.opt_ator.global_clipnorm == ag.opt_critico.global_clipnorm == 100.0
+
+
+def test_the_gradient_norms_before_clipping_are_recorded():
+    """Sem elas, `max_grad_norm` é um número que ninguém consegue justificar a partir do
+    registro: o passo aplicado já saiu escalado, e o log não guardava por quanto."""
+    ag = DreamerV3(cfg())
+    for _ in range(3):
+        st = ag.iterate()
+    for chave in ("norma_modelo", "norma_ator", "norma_critico"):
+        assert chave in st and np.isfinite(st[chave]) and st[chave] > 0.0, chave
+
+
+@pytest.mark.parametrize("preset", ["dreamer_tiny", "dreamer_small", "dreamer_base",
+                                    "dreamer_small_32x32"])
+def test_the_latent_size_is_the_one_the_preset_declares(preset):
+    d = PRESETS_DREAMER[preset]
+    ag = DreamerV3(cfg(preset=preset, batch_size=2, seq_len=6, horizonte=3))
+    assert ag.dim_z == d["grupos"] * d["classes"]
+    assert ag.dim_estado == d["deter"] + ag.dim_z
+    assert np.isfinite(ag.iterate()["memoria"])
+
+
+def test_the_paper_keeps_the_latent_at_32x32_at_every_size():
+    """`ref:utils/model_dimensions.py`: `get_num_z_categoricals` e `get_num_z_classes`
+    devolvem **32** de XXS a XL — só `h`, a largura densa e o multiplicador da CNN escalam.
+    O `dreamer_small` daqui encolheu o latente junto com o resto; o braço `latente32x32`
+    desfaz isso sem mexer no resto do tamanho."""
+    pequeno, fiel = PRESETS_DREAMER["dreamer_small"], PRESETS_DREAMER["dreamer_small_32x32"]
+    assert fiel["grupos"] == fiel["classes"] == 32
+    for k in ("deter", "largura", "canais"):
+        assert fiel[k] == pequeno[k], f"o braço do latente não pode mexer em {k}"
+
+
+def test_the_layernorm_arm_actually_swaps_the_normalization():
+    """A referência usa LayerNorm em toda parte, inclusive nas convoluções
+    (`ref:models/components/cnn_atari.py:72-84`). A diferença não é cosmética num 10×10: a
+    `GroupNormalization` normaliza por grupo de canais **dentro de cada posição**, e a
+    `LayerNormalization` normaliza sobre canais e posições de uma vez."""
+    tipos = lambda ag: {type(c).__name__ for m in (ag.encoder, ag.decoder)
+                        for c in m.layers}
+    assert "GroupNormalization" in tipos(DreamerV3(cfg()))
+    fiel = DreamerV3(cfg(norma="camada"))
+    assert "LayerNormalization" in tipos(fiel) and "GroupNormalization" not in tipos(fiel)
+    assert np.isfinite(fiel.iterate()["memoria"])
+
+
+def test_the_pre_gru_block_is_a_bare_projection_by_default():
+    """`ref:models/components/sequence_model.py:36-41` põe um MLP de uma camada antes da
+    GRU, e `MLP` ali é `Dense → LayerNorm → SiLU` (`ref:models/components/mlp.py:44-80`).
+    Aqui era um `Dense` cru: a única porta por onde `z` e a ação entram na recorrência era
+    uma projeção **linear** de um one-hot esparso."""
+    cru = DreamerV3(cfg()).entrada_gru
+    fiel = DreamerV3(cfg(pre_gru_normalizado=True)).entrada_gru
+    assert len(cru.trainable_variables) == 1, "só o kernel do Dense, sem bias nem norma"
+    assert len(fiel.trainable_variables) == 3, "kernel + os dois da LayerNorm"
+    tipos = lambda m: [type(c).__name__ for c in m.layers]
+    assert "LayerNormalization" not in tipos(cru) and "Activation" not in tipos(cru)
+    assert "LayerNormalization" in tipos(fiel) and "Activation" in tipos(fiel)
+
+
+def test_the_full_paper_arm_builds_and_trains():
+    """Os quatro juntos — o braço `fiel_ao_paper`. É o que a próxima execução roda."""
+    ag = DreamerV3(cfg(preset="dreamer_small_32x32", norma="camada",
+                       pre_gru_normalizado=True, max_grad_norm_modelo=1000.0,
+                       batch_size=2, seq_len=6, horizonte=3))
+    assert ag.dim_estado == 256 + 32 * 32
+    for _ in range(3):
+        st = ag.iterate()
+    assert np.isfinite(st["modelo"]) and np.isfinite(st["norma_modelo"])

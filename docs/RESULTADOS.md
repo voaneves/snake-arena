@@ -21,22 +21,33 @@ do próprio controle, na mesma cor, responde outra pergunta.
 | acktr · resnet_small+kl_nominal_momento_descontado | `resnet_small` | 180,464 | 1 | 5,002,240 | **76.45** | 76.45 | — | 2,501,120 | 0.2 | ±0.00 | 86 | 97 | 22.3% |
 | acektr · resnet_small+base50+s_ema | `resnet_small` | 180,464 | 1 | 5,005,312 | **74.47** | 74.47 | — | 1,507,328 | 0.4 | ±0.00 | 82 | 97 | 0.4% |
 | acktr · resnet_small+kl_cal_debias_definitiva | `resnet_small` | 180,464 | 2 | 5,005,312 | **74.20** | 84.34 | — | 1,380,352 | 0.3 | ±9.67 | 90 | 97 | 55.2% |
+| asingd · resnet_small | `resnet_small` | 180,464 | 3 | 5,005,312 | **74.06** | 74.41 | — | 1,753,088 | 0.6 | ±15.76 | 83 | 97 | 11.1% |
 | acktr · resnet_small+kl0.002 | `resnet_small` | 180,464 | 1 | 5,005,312 | **72.50** | 74.19 | — | 2,547,712 | 0.5 | ±0.00 | 75 | 97 | 28.9% |
 | acektr · resnet_small+kl_cal_v1+s_ema_T5 | `resnet_small` | 180,464 | 1 | 5,002,240 | **71.07** | 71.07 | — | 1,500,160 | 0.4 | ±0.00 | 78 | 97 | 17.6% |
+| muzero · unroll5_apendice_h | `resnet_small` | 154,608 | 1 | 5,000,192 | **69.73** | 69.73 | 68.09 (24 sims) | 1,750,016 | 13.0 | ±0.00 | 74 | 97 | 0.2% |
 | a2c · resnet_small | `resnet_small` | 180,464 | 3 | 5,002,240 | **69.61** | 72.94 | — | 2,501,120 | 0.3 | ±7.72 | 77 | 97 | 2.2% |
 | rainbow · completo | `resnet_small` | 1,196,648 | 3 | 5,000,192 | **65.43** | 70.51 | — | 2,250,240 | 4.0 | ±27.01 | 77 | 97 | 12.0% |
 | ppo · resnet_small_esparso | `resnet_small` | 180,464 | 3 | 5,013,504 | **64.56** | 62.72 | — | 2,703,360 | 0.4 | ±19.15 | 71 | 97 | 0.0% |
 | acktr · resnet_small+kl_nominal+kl0.002 | `resnet_small` | 180,464 | 1 | 5,005,312 | **64.53** | 84.92 | — | 1,277,952 | 0.5 | ±0.00 | 69 | 97 | 26.7% |
 | a2c · resnet_small_esparso | `resnet_small` | 180,464 | 3 | 5,005,312 | **53.60** | 53.60 | — | 4,005,888 | 0.3 | ±7.87 | 59 | 78 | 0.0% |
+| dreamerv3 · dreamer_small | `dreamer_small` | 198,403 | 2 | 5,001,216 | **50.67** | 50.93 | — | 1,753,088 (1/2) | 3.9 | ±27.39 | 54 | 94 | 0.0% |
 | muzero · unroll5 | `resnet_small` | 154,608 | 1 | 5,000,192 | **49.26** | 66.05 | — | 1,500,160 | 6.8 | ±0.00 | 57 | 97 | 0.1% |
 | rainbow · completo+n3+sem_noisy+eps_greedy | `resnet_small` | 662,148 | 1 | 5,000,192 | **49.17** | 49.97 | — | 4,000,000 | 8.0 | ±0.00 | 49 | 90 | 0.0% |
 | dqn · base | `resnet_small` | 333,475 | 3 | 5,000,192 | **47.11** | 51.79 | — | 3,500,032 | 1.9 | ±2.86 | 49 | 89 | 0.0% |
+| lbc · resnet_small+cob0.25+mabs4+H_shaping+conc49_cobertura_25_epocas2_mabs4 | `resnet_small` | 286,896 | 3 | 5,013,504 | **46.16** | 47.32 | — | 3,137,536 (2/3) | 0.5 | ±29.43 | 52 | 86 | 0.0% |
+| lbc · resnet_small+H_shaping+conc100_bala_de_platina | `resnet_small` | 286,896 | 1 | 5,013,504 | **43.33** | 45.25 | — | 3,014,656 | 0.6 | ±0.00 | 48 | 65 | 0.0% |
 | lbc · resnet_small+H_shaping+conc49_bala_de_prata | `resnet_small` | 286,896 | 2 | 5,013,504 | **43.09** | 50.71 | — | 2,637,824 | 0.3 | ±36.53 | 45 | 90 | 0.0% |
 | lbc · resnet_small+H_shaping | `resnet_small` | 286,896 | 1 | 5,013,504 | **42.77** | 46.46 | — | 3,014,656 | 0.2 | ±0.00 | 44 | 59 | 0.0% |
 | muzero · unroll5_normaliza_unroll | `resnet_small` | 154,608 | 1 | 5,000,192 | **42.70** | 62.59 | — | 1,750,016 | 6.6 | ±0.00 | 63 | 85 | 0.0% |
 | muzero · unroll10+num_simulations32 | `resnet_small` | 154,608 | 1 | 5,000,192 | **42.22** | 54.68 | — | 2,750,464 | 9.7 | ±0.00 | 52 | 75 | 0.0% |
 | lbc · resnet_small | `resnet_small` | 286,896 | 1 | 5,013,504 | **38.82** | 38.82 | — | não chegou | 0.2 | ±0.00 | 44 | 56 | 0.0% |
+| lbc · resnet_small+H_shaping_bala_de_ouro | `resnet_small` | 286,896 | 2 | 5,013,504 | **36.73** | 36.73 | — | 4,751,360 (1/2) | 0.7 | ±16.40 | 39 | 65 | 0.0% |
+| lbc · resnet_small+cob0.25+H_shaping+conc49_cobertura_25_epocas2 | `resnet_small` | 286,896 | 3 | 5,013,504 | **27.33** | 27.33 | — | 2,015,232 (1/3) | 0.5 | ±42.33 | 29 | 81 | 0.0% |
+| lbc · resnet_small+cob0.25+H_shaping+conc49_cobertura_25 | `resnet_small` | 286,896 | 3 | 5,013,504 | **16.47** | 44.77 | — | 1,384,448 (2/3) | 0.8 | ±30.74 | 14 | 81 | 0.0% |
+| meme · nfnet_small | `nfnet_small` | 1,215,099 | 3 | 5,002,240 | **12.84** | 12.84 | — | não chegou | 1.1 | ±0.77 | 12 | 42 | 0.0% |
 | alphazero · sims32_sem_correcoes | `resnet_small` | 180,464 | 1 | 5,000,192 | **10.62** | 13.03 | — | não chegou | 7.5 | ±0.00 | 5 | 44 | 0.0% |
+| muzero · unroll5+cont_apendice_h_cont | `resnet_small` | 154,608 | 1 | 5,000,192 | **6.39** | 19.27 | 7.04 (24 sims) | não chegou | 12.2 | ±0.00 | 5 | 28 | 0.0% |
+| lbc · resnet_small+troncos_livres+H_beta+mabs4+conc49_fiel_ao_paper | `resnet_small` | 541,392 | 1 | 5,013,504 | **1.58** | 1.58 | — | não chegou | 0.3 | ±0.00 | 1 | 12 | 0.0% |
 | rainbow · completo+n3 | `resnet_small` | 1,196,648 | 1 | 5,000,192 | **0.57** | 0.78 | — | não chegou | 2.6 | ±0.00 | 0 | 6 | 0.0% |
 
 Score perfeito no 10×10: **97**.
@@ -110,11 +121,17 @@ diferença entre algoritmos que a tabela mostra.
 - `acktr/resnet_small+kl_nominal+kl0.002`: 1 de 3 — faltam 2
 - `acktr/resnet_small+kl_nominal_momento_descontado`: 1 de 3 — faltam 2
 - `alphazero/sims32_sem_correcoes`: 1 de 3 — faltam 2
+- `dreamerv3/dreamer_small`: 1 de 3 — faltam 2
 - `lbc/resnet_small`: 1 de 3 — faltam 2
 - `lbc/resnet_small+H_shaping`: 1 de 3 — faltam 2
+- `lbc/resnet_small+H_shaping+conc100_bala_de_platina`: 1 de 3 — faltam 2
 - `lbc/resnet_small+H_shaping+conc49_bala_de_prata`: 1 de 3 — faltam 2
+- `lbc/resnet_small+H_shaping_bala_de_ouro`: 1 de 3 — faltam 2
+- `lbc/resnet_small+troncos_livres+H_beta+mabs4+conc49_fiel_ao_paper`: 1 de 3 — faltam 2
 - `muzero/unroll10+num_simulations32`: 1 de 3 — faltam 2
 - `muzero/unroll5`: 1 de 3 — faltam 2
+- `muzero/unroll5+cont_apendice_h_cont`: 1 de 3 — faltam 2
+- `muzero/unroll5_apendice_h`: 1 de 3 — faltam 2
 - `muzero/unroll5_normaliza_unroll`: 1 de 3 — faltam 2
 - `rainbow/completo+n3`: 1 de 3 — faltam 2
 - `rainbow/completo+n3+sem_noisy+eps_greedy`: 1 de 3 — faltam 2

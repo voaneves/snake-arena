@@ -390,13 +390,13 @@ def _passo_isolado(cfg):
     ag = MuZero(cfg)
     ag.collect()
     i = np.arange(cfg.batch_size)
-    p, v, r, p0 = ag._passo(
+    p, v, r, p0, _c = ag._passo(
         tf.convert_to_tensor(ag._buf_obs[i]), tf.convert_to_tensor(ag._buf_mask[i]),
         tf.convert_to_tensor(ag._buf_act[i]), tf.convert_to_tensor(ag._buf_pi[i]),
         tf.convert_to_tensor(ag._buf_z[i]), tf.convert_to_tensor(ag._buf_r[i]),
-        tf.convert_to_tensor(ag._buf_vivo[i]),
+        tf.convert_to_tensor(ag._buf_vivo[i]), tf.convert_to_tensor(ag._buf_cont[i]),
         tf.ones(cfg.batch_size, tf.float32),        # sem PER, todo peso é 1
-        cfg.coef_valor, cfg.coef_recompensa)
+        cfg.coef_valor, cfg.coef_recompensa, cfg.coef_cont)
     return float(p), float(p0), ag
 
 
@@ -739,3 +739,228 @@ def test_training_runs_with_prioritised_replay():
         st = ag.iterate()
         for c in ("perda_pi", "perda_v", "perda_r"):
             assert np.isfinite(st[c]), f"{kw}: {c}"
+
+
+# --------------------------------------------------- Apêndice H: a rede alvo
+def test_the_target_network_is_off_by_default():
+    """`rede_alvo = 0` é o comportamento histórico, e ele não constrói rede nenhuma.
+
+    O padrão do repositório continua sendo o bootstrap no `ν` da **busca**, gravado na
+    coleta. Ligar `θ⁻` é entrar na coluna do Apêndice H, e isso é escolha de braço, não
+    de default — as três execuções gravadas rodaram sem ele e a comparação com elas tem
+    que continuar existindo.
+    """
+    ag = MuZero(cfg_min())
+    assert ag.cfg.rede_alvo == 0
+    assert ag.h_alvo is None and ag.f_alvo is None
+
+
+def test_the_target_network_changes_the_value_target_and_nothing_else():
+    """Ligar `θ⁻` troca a **fonte do bootstrap**, e só ela.
+
+    Dois agentes com a mesma semente coletam a mesma trajetória: as ações tomadas e as
+    recompensas recebidas têm que sair idênticas, porque a rede alvo não consome nada do
+    gerador nem participa da busca. O que muda é `z`, o alvo de valor — de
+    `ν` (o valor que a busca achou na raiz) para `v⁻ = f_θ⁻(h_θ⁻(o))`.
+
+    É esta asserção que impede o conserto de virar outra coisa: se `_buf_r` ou `_buf_act`
+    divergirem, a rede alvo está mexendo na coleta, e aí a comparação entre o braço e o
+    controle deixaria de ser de uma variável só.
+    """
+    # `n_step` **menor que o rollout**, senão todo passo faz bootstrap na última linha da
+    # janela (o valor da rede no estado em que a coleta parou) e não no `ν` da busca — e
+    # aí não há o que trocar. Com `n_step=10` e `rollout=16`, que é o padrão do
+    # repositório, isso já acontece em 10 dos 16 passos; o Apêndice H baixa `n` para 5
+    # justamente no pacote em que a rede alvo entra.
+    sem = MuZero(cfg_min(seed=3, n_step=2))
+    com = MuZero(cfg_min(seed=3, n_step=2, rede_alvo=1))
+    # mesmos pesos iniciais nas três redes, senão a trajetória diverge por outro motivo
+    for a, b in ((sem.h, com.h), (sem.g, com.g), (sem.f, com.f)):
+        b.set_weights(a.get_weights())
+    com._sincroniza_alvo()
+
+    sem.collect()
+    com.collect()
+
+    n = sem._cheio
+    assert n > 0 and com._cheio == n
+    np.testing.assert_array_equal(sem._buf_act[:n], com._buf_act[:n])
+    np.testing.assert_allclose(sem._buf_r[:n], com._buf_r[:n], atol=1e-6)
+    assert not np.allclose(sem._buf_z[:n], com._buf_z[:n]), \
+        "o alvo de valor não mudou — o bootstrap continua saindo do `ν` da busca"
+
+
+def test_the_target_network_only_syncs_on_its_period():
+    """`θ⁻` fica parado entre as cópias — é isso que o torna *stable*.
+
+    Um alvo que segue `θ` a cada passo não é rede alvo, é a própria rede: o retorno de n
+    passos passaria a fazer bootstrap no valor que está sendo treinado naquele mesmo
+    minilote, que é o laço que a rede alvo do DQN existe para cortar.
+    """
+    ag = MuZero(cfg_min(seed=4, rede_alvo=3))
+    antes = [w.copy() for w in ag.h_alvo.get_weights()]
+    ag.iterate()
+    ag.iterate()
+    assert all(np.allclose(x, y) for x, y in zip(antes, ag.h_alvo.get_weights())), \
+        "sincronizou antes do período"
+    ag.iterate()
+    assert any(not np.allclose(x, y) for x, y in zip(antes, ag.h_alvo.get_weights())), \
+        "não sincronizou ao completar o período"
+
+
+def test_reloading_rebuilds_the_target_from_the_current_weights(tmp_path):
+    """`θ⁻` não viaja no checkpoint, e `on_model_reloaded` o reconstrói.
+
+    A alternativa seria guardar mais um par de redes no `.npz` para preservar a defasagem
+    exata através de uma retomada. Não se paga: `θ⁻` é, por definição, "parâmetros
+    recentes", e uma ressincronização por retomada é uma perturbação limitada. O que
+    **não** pode acontecer é a retomada deixar `θ⁻` apontando para pesos de outra
+    execução — e é isso que esta asserção tranca.
+    """
+    ag = MuZero(cfg_min(seed=5, rede_alvo=50, ckpt_dir=str(tmp_path)))
+    ag.iterate()
+    ag.h.set_weights([w + 1.0 for w in ag.h.get_weights()])
+    ag.on_model_reloaded()
+    for a, b in zip(ag.h.get_weights(), ag.h_alvo.get_weights()):
+        np.testing.assert_allclose(a, b)
+
+
+def test_the_muzero_checkpoint_carries_the_dynamics_network(tmp_path):
+    """A pasta da execução tem que **conter a busca**, e não só a política pura.
+
+    `self.model` do MuZero é `h`+`f` compostos: serve para a curva oficial e não serve
+    para a árvore, que percorre `g`. Sem `modelos_extra`, `copiar_modelos` levava só esse
+    `.keras` — e foi por isso que as três execuções gravadas têm `busca: null` e não dá
+    mais para medi-la: `g` só existiu em `cfg.ckpt_dir`, que morre com a sessão do Colab.
+    É o mesmo defeito do §1.4, que lá custou um DreamerV3 sem modelo do mundo.
+    """
+    ag = MuZero(cfg_min(seed=6, ckpt_dir=str(tmp_path)))
+    assert set(ag.modelos_extra()) == {"h", "g", "f"}
+    ag.salvar("last")
+
+    destino = tmp_path / "execucao"
+    copiados = ag.copiar_modelos(str(destino), verbose=False)
+    assert (destino / "modelos" / "last.npz").exists(), \
+        f"o `.npz` com h/g/f não foi copiado para a pasta da execução: {copiados}"
+
+    # e os pesos de `g` voltam de lá, que é o que o `tools/coluna_busca.py` faz
+    outro = MuZero(cfg_min(seed=7, ckpt_dir=str(tmp_path / "vazio")))
+    assert not np.allclose(ag.g.get_weights()[0], outro.g.get_weights()[0])
+    with np.load(destino / "modelos" / "last.npz") as dados:
+        for nome, m in outro.modelos_extra().items():
+            for i, v in enumerate(m.weights):
+                v.assign(dados[f"{nome}/{i}"])
+    np.testing.assert_allclose(ag.g.get_weights()[0], outro.g.get_weights()[0])
+
+
+# ------------------------------------------------ a cabeça de continuação (+cont)
+def test_the_continuation_head_is_off_by_default():
+    """Sem ela o `07_muzero` é o MuZero do paper, e é assim que ele tem que nascer.
+
+    Terminação não existe no MuZero: o modelo aprende que morrer rende a recompensa
+    terminal e segue rolando. Ligar a cabeça é desvio declarado, e o default não desvia.
+    """
+    ag = MuZero(cfg_min())
+    assert ag.cfg.cabeca_cont is False
+    assert len(ag.g.outputs) == 2, "a dinâmica do padrão prevê estado e recompensa, e só"
+    assert "+cont" not in ag.variant
+
+
+def test_the_continuation_head_marks_the_variant():
+    """Desvio do paper aparece no nome, senão ele divide identidade com quem não desvia.
+
+    `load_all` agrupa por `(algo, variant, seed)`. Uma execução com terminação e uma sem
+    são dois algoritmos diferentes, e sem a marca virariam uma curva só na arena.
+    """
+    ag = MuZero(cfg_min(cabeca_cont=True))
+    assert ag.variant == "unroll2+cont"
+    assert len(ag.g.outputs) == 3
+
+
+def test_the_search_stops_where_the_model_says_the_episode_ended():
+    """O `MCTS` já sabia parar num nó terminal — faltava alguém dizer que ele é terminal.
+
+    É o ponto de projeto desta cabeça: nem uma linha de `search/mcts.py` mudou. A árvore
+    lê `done` da dinâmica, para a descida ali, não expande o nó e zera o valor dele no
+    backup. Com a `DinamicaAprendida` devolvendo zeros — que é o MuZero do paper — nada
+    disso jamais acontecia.
+
+    Aqui a cabeça é forçada a dizer "acabou" em tudo, e a árvore tem que ficar rasa.
+    """
+    ag = MuZero(cfg_min(cabeca_cont=True, num_simulations=8))
+    saida = ag.g.get_layer("continuacao")
+    # logit muito negativo -> P(continua) ~ 0 -> a dinâmica devolve terminal=True
+    pesos = saida.get_weights()
+    pesos[-1] = np.full_like(pesos[-1], -20.0)
+    saida.set_weights(pesos)
+
+    obs, mask = ag.env.reset()
+    ag._busca(obs, mask)
+    raizes = ag.mcts._ultimas_raizes
+    assert raizes, "a busca não guardou raiz nenhuma"
+
+    def profundidade(no, d=0):
+        if not no.filhos:
+            return d
+        return max((profundidade(f, d + 1) for f in no.filhos.values() if f.expandido),
+                   default=d)
+
+    assert max(profundidade(r) for r in raizes) == 0, \
+        "a árvore desceu abaixo de um nó que o modelo declarou terminal"
+    assert all(f.terminal for r in raizes for f in r.filhos.values() if f.visitas), \
+        "os filhos visitados deveriam estar marcados como terminais"
+
+
+def test_the_action_mask_supervises_the_continuation_head():
+    """A cobertura é o conserto, não a cabeça — e este teste tranca o mecanismo.
+
+    A fita de treino tem **0,063%** de transições letais, porque a coleta amostra da
+    política já mascarada. A árvore, que não tem máscara abaixo da raiz, pergunta sobre um
+    espaço em que **11,57%** dos pares são letais. Entropia cruzada sobre 0,063% de
+    positivos colapsa em "sempre continua" — medido na bancada: com a cabeça sozinha, a
+    probabilidade de fim de uma ação letal é 0,007 contra 0,007 de uma segura, e a ordem
+    sai certa em 34,5% dos casos, pior que chutar.
+
+    Com a máscara — que o ambiente já entrega e o buffer já guarda — as três ações da raiz
+    passam a ser supervisionadas: 0,982 contra 0,007, ordem certa em **100%**.
+
+    O teste não treina: confere que o termo existe e que ele **depende da máscara**, que é
+    o que nenhuma inspeção de `perda_cont` sozinha garantiria.
+    """
+    ag = MuZero(cfg_min(cabeca_cont=True, cont_da_mascara=True))
+    ag.collect()
+    n = min(8, ag._cheio)
+    args = [tf.convert_to_tensor(x[:n]) for x in
+            (ag._buf_obs, ag._buf_mask, ag._buf_act, ag._buf_pi, ag._buf_z, ag._buf_r,
+             ag._buf_vivo, ag._buf_cont)]
+    w = tf.ones(n)
+
+    def perda_c(mascara):
+        ag.cfg.cont_da_mascara = mascara
+        return float(ag._passo(*args, w, ag.cfg.coef_valor, ag.cfg.coef_recompensa,
+                               ag.cfg.coef_cont)[4])
+
+    com = perda_c(True)
+    sem = perda_c(False)
+    assert com > sem, (
+        f"a supervisão pela máscara não entrou na perda (com={com:.4f} sem={sem:.4f}) — "
+        "sem ela a cabeça só vê os 0,063% de mortes da fita e colapsa em 'sempre continua'")
+
+
+def test_the_continuation_target_records_the_end_of_the_episode():
+    """`_buf_cont` é 0 exatamente onde a transição encerrou o episódio.
+
+    Ele espelha `_buf_r` — mesma janela, mesmo alinhamento — porque a máscara `vivo[:, k]`
+    da perda é a mesma para os dois: estar vivo **entrando** no passo. O passo em que a
+    cobra morre é real e tem que entrar na conta; é justamente o que a cabeça precisa ver.
+    """
+    ag = MuZero(cfg_min(cabeca_cont=True))
+    K = ag.cfg.unroll
+    obs = np.zeros((2, *ag._buf_obs.shape[1:]), np.float32)
+    cont = np.array([[1.0] * K, [1.0] * (K - 1) + [0.0]], np.float32)
+    ag._guardar(obs, np.ones((2, N_ACTIONS), bool), np.zeros((2, K), np.int32),
+                np.zeros((2, K + 1, N_ACTIONS), np.float32),
+                np.zeros((2, K + 1), np.float32), np.zeros((2, K), np.float32),
+                np.ones((2, K + 1), np.float32), cont=cont)
+    np.testing.assert_array_equal(ag._buf_cont[:2], cont)
+    assert ag._buf_cont[1, -1] == 0.0

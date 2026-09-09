@@ -297,3 +297,306 @@ eixo. Falta fazer o mesmo no MuZero — ver `docs/ANTES_DO_ARTIGO.md`.
   ambiente; ver `docs/ORCAMENTO_DE_GRADIENTE.md` e o braço `gradiente_8x`) e o alvo de
   política temperado (`temp_alvo`, braço `alvo_cru`). Quatro hipóteses, doze braços, um
   controle — é o que o `93` existe para resolver.
+
+---
+
+## O caso do modelo aprendido: por que a busca do MuZero não vira melhoria de política
+
+Tudo acima é sobre a árvore sobre o simulador **exato**. O `07_muzero` roda a mesma árvore
+— `MCTS` é literalmente o mesmo objeto — sobre a `DinamicaAprendida`, e lá a busca falha
+por um motivo que nenhum dos três mecanismos anteriores cobre.
+
+### A medição que estava de graça nos registros
+
+`train_score_mean` é o score da **busca** durante a coleta; `eval_score_mean` é o da rede
+pura. A diferença entre os dois é a melhoria de política que a busca entrega — a Figura
+S3(C) do paper do MuZero, medida aqui sem rodar nada de novo:
+
+| execução | 1,0 M | 2,0 M | 3,0 M | 4,0 M | 5,0 M |
+|---|---:|---:|---:|---:|---:|
+| `alphazero/sims32` (simulador real) | **+24,6** | **+21,5** | **+16,0** | **+12,2** | **+11,3** |
+| `muzero/unroll5` | **−3,2** | **−5,1** | +26,7 | +11,2 | +8,8 |
+| `muzero/unroll5_normaliza_unroll` | **−7,1** | +5,0 | +6,1 | +18,9 | +17,8 |
+| `muzero/unroll10+num_simulations32` | +1,7 | +13,8 | +3,0 | +14,4 | +7,3 |
+
+O AlphaZero tem melhoria de política **desde o primeiro ponto medido**: a árvore sobre o
+simulador exato já é melhor que a rede, mesmo quando a rede é quase aleatória. É o que faz
+dele um operador de melhoria — a coleta produz um alvo melhor que a política atual, sempre.
+
+O MuZero passa os **dois primeiros milhões de passos com a busca pior que o próprio
+prior**. Nesse regime o alvo `π_t` que a rede destila é pior que a saída que ela já dava, e
+o treino a empurra na direção errada. Não é ruído de uma semente: as três execuções
+gravadas começam abaixo ou perto de zero e só sobem depois de 2–3 M, e o teto da busca
+delas fica em 49–62 contra 92–95 do AlphaZero.
+
+### A causa: a árvore pergunta exatamente o que o treino não contém
+
+Duas peças que existem por bons motivos, e que juntas produzem o defeito.
+
+**Na coleta, a ação letal quase nunca é tomada.** `VecSnake.action_mask()` marca como
+ilegal a ação que mata no passo seguinte. É contrato de ambiente, vale para todos os
+agentes e para a avaliação oficial. Então a fita que treina `g` é feita de transições que
+sobrevivem.
+
+**Na árvore, abaixo da raiz, não há máscara.** `DinamicaAprendida.usa_mascara = False`, e
+isso está certo e é o que o paper faz: num estado latente não existe "ação ilegal", o
+modelo é que tem que aprender que certas ações rendem `−1`. Só que ele nunca as viu.
+
+Medido em `tools/diag_modelo.py` (tabela `cobertura`), sobre 460 mil pares:
+
+| | fração |
+|---|---:|
+| pares `(estado, ação)` letais no espaço — **o que a árvore consulta** | **11,57%** |
+| transições letais na fita de treino — **o que `g` vê** | **0,063%** |
+
+**183×**, e o número verdadeiro é pior que isso: as 97 transições letais coletadas são
+**todas** beco sem saída, o caso em que as três ações matam e a máscara libera as três.
+Fora do beco sem saída, a cobertura é literalmente zero.
+
+E o PUCT piora ativamente: o termo de exploração empurra a busca para os filhos de prior
+baixo, que são justamente as ações que a política aprendeu a evitar — as letais. **A busca
+concentra as visitas onde o modelo é pior**, e mais simulações concentram mais.
+
+### A consequência, medida
+
+Na bancada (`resnet_tiny`, 50 mil passos), perguntando a `g` a recompensa de cada uma das
+três ações em posições onde parte delas mata:
+
+| | medido | o alvo real |
+|---|---:|---:|
+| recompensa prevista, ação letal | +0,024 | **−1,00** |
+| recompensa prevista, ação segura | +0,000 | 0 ou +1 |
+| margem `segura − letal` | **−0,024** | **+1,00** |
+| ordena toda letal abaixo de toda segura | **25,1%** | 100% |
+
+A margem tem o **sinal trocado**: o modelo prevê a morte como ligeiramente *melhor* que a
+sobrevivência. Uma árvore que soma `recompensa + γ·valor` sobre isso não tem como evitar o
+que ela não consegue distinguir.
+
+E o contraste que fecha o argumento é a tabela de fidelidade ao lado, na mesma bancada e no
+mesmo checkpoint: **sobre trajetórias que sobrevivem, `g` é bom.** Erro de recompensa
+~0,02, erro de valor ~0,07, e o argmax da política imaginada concorda com o do estado real
+em 95% dos casos em `k = 1`, caindo suavemente para 71% em `k = 8` — degradação graciosa,
+nada de colapso. O modelo não é fraco. Ele é fiel na parte do mundo que viu e mudo na parte
+que a árvore mais consulta.
+
+Isto é o que custa não ter o simulador, e é mais específico do que "o modelo é aproximado":
+**o modelo é aproximado exatamente onde a busca precisa dele, e por construção.** Em Atari
+o problema não aparece porque não existe máscara de ação e a morte não é uma transição de
+um passo que a política aprende a nunca visitar.
+
+### O que **não** conserta isto
+
+Nada em `c_puct`, `num_simulations`, ruído de Dirichlet, `fpu` ou `q_normalizado`. Os três
+mecanismos deste documento são sobre a *aritmética* da árvore, e todos os três já estão
+ligados no `07_muzero` desde o início. O problema aqui é a **cobertura do treino de `g`**,
+e ele é anterior à busca.
+
+Consertar de verdade pede uma cabeça que o MuZero não tem — terminação (o `cont` do
+DreamerV3) ou legalidade — e isso é desvio do paper, não ajuste. Fica registrado como o
+achado, não como a tarefa: o `07_muzero` existe para medir o custo de não ter o simulador,
+e este documento agora diz de quanto ele é e de onde ele vem.
+
+### A autópsia do `apendice_h`: a busca ignorando um Q que é ruído
+
+A seção acima foi escrita com um modelo de bancada, porque as três execuções gravadas do
+MuZero não traziam `g`. `runs/muzero/unroll5_apendice_h/seed0` é a primeira que traz — e
+ela permite abrir a árvore de uma execução de 5 M de verdade.
+
+O braço fez metade do trabalho. **A destilação foi consertada**: a rede pura foi de 49,26
+para **69,73**, `perda_pi` de 3,09 para **0,56**, `perda_v` de 0,194 para 0,046, e o
+`melhor` virou o `last` — a oscilação entre 33 e 66 sumiu. **E a busca não ligou**: com
+busca 68,09 contra 69,73 sem, um ganho de **−1,6**.
+
+#### A busca está rodando, e não muda nada
+
+Medido no checkpoint, 24 simulações, sem ruído (o regime da avaliação):
+
+| medida | valor |
+|---|---:|
+| a busca troca a ação do prior em | **0,73%** dos lances |
+| KL entre a política de visitas e o prior | **0,015** nats |
+| entropia das visitas · entropia do prior | 0,170 · 0,220 |
+| ramificação média da árvore (de 3 possíveis) | **1,42** |
+| profundidade da variação principal | **11,0** plies |
+
+Duas coisas saltam. A entropia das visitas é **menor** que a do prior: a busca não corrige
+a rede, ela a **afia** — e o alvo de treino sai mais confiante que a própria política, que
+é confirmação pura. E a árvore é uma **corrente**: 24 simulações descendo 11 plies numa
+linha só, o dobro do `unroll = 5` em que `g` foi treinado. Metade das avaliações acontece
+em profundidades que o modelo nunca viu.
+
+**E `c_puct` é inerte.** De 1,5 a 12 — oito vezes — a ramificação fica em 1,42, a
+profundidade em 11,0 e a troca de argmax *cai* de 0,74% para 0,20%. Isso não é bug: `u =
+c_puct · P · √N / (1+n)` multiplica **todos** os filhos igualmente, então a constante nunca
+inverte uma ordem; ela só importa em relação ao espalhamento do Q. Quando o Q não carrega
+informação, o PUCT degenera em amostrar o prior, e não há constante que salve.
+
+#### Por que o Q não carrega informação
+
+Para cada uma das três ações num estado real, o Q que a árvore usa contra o Q verdadeiro do
+simulador (6.480 pares):
+
+| | ação letal | ação segura | margem |
+|---|---:|---:|---:|
+| Q **real** | −1,00 | 13,38 | **14,38** |
+| Q que o modelo **imagina** | 13,13 | 13,24 | **0,11** |
+
+**Compressão de 127×**, e correlação de **0,084** entre os dois. Seguir o argmax desse Q,
+sem árvore nenhuma, colhe 20,1 maçãs por mil passos contra 56,3 do prior e morre **31×
+mais** — uma morte a cada 183 passos contra uma a cada 5.760.
+
+Então a leitura de que "a busca está desligada" é ao contrário: **a busca está corretamente
+ignorando um Q que é ruído**, e é só por isso que a coluna com busca perde 1,6 pontos em vez
+de desabar. O termo de prior do PUCT é o que a segura.
+
+#### A culpa não é da dinâmica
+
+`g` separa as três ações no latente **melhor** que a própria realidade: distância média
+11,64 entre estados imaginados contra 7,58 entre os estados reais correspondentes, razão
+1,53. No par que a árvore mais precisa distinguir — uma ação mata, a outra não — a razão é
+1,43. A informação da ação está no latente.
+
+Quem não consegue lê-la é a **cabeça escalar**. Ela prevê recompensa **+0,008** para a ação
+que dá −1,00, e +0,035 para a que dá 0. E o número que nomeia o modo de falha: ações letais
+são **5,7%** das transições, a média condicional do valor é `0,057·(−1) + 0,943·13,4 =
+12,6`, e o modelo prevê **13,13** para a letal. Ele não está errando — está acertando a
+**média**, que é exatamente o que o erro quadrático pede de um alvo bimodal e raro.
+
+#### O que conserta, e o teto que sobra
+
+Entropia cruzada sobre um suporte discreto não regride para a média: ela põe massa em −1
+**e** em +13 ao mesmo tempo. É o Apêndice F, e o paper nunca fez regressão escalar.
+
+O dimensionamento decide se adianta. O braço `categorico` que já existia usa 121 átomos com
+`symlog`, o que dá **1,02** de resolução real perto de `V = 13,4` — mais grosso que o sinal
+que precisa resolver. O paper usa 601 átomos em `[−300, 300]` com a transformação `h`, ou
+seja espaçamento **0,0555** no espaço transformado; com `teto_suporte = 60`, **249 átomos
+em `h` dão 0,05541** — o espaçamento do paper — e **0,42** de resolução real. É o braço
+`apendice_h_f`, e `hf_symlog` e `hf_121` atribuem a transformação e o dimensionamento.
+
+Isso também fecha a história da quimera do config: `coef_valor = 0,25` é o peso que o
+Apêndice H dá a uma cabeça de **entropia cruzada**, cuja perda vive em ~5. Aplicá-lo a uma
+cabeça de erro quadrático, cuja perda vive em 0,05, era mais uma coluna trocada.
+
+**E o teto que nem isso remove.** Mesmo com a recompensa perfeita, o Q imaginado de uma ação
+letal seria `−1 + γ·V ≈ 12,4` contra 13,4 da segura: margem **1,0** contra as **14,4**
+reais. Os outros 13,4 vêm de o episódio **acabar** — e a `DinamicaAprendida` não prevê
+terminação, que é o MuZero do paper. O Apêndice F sobe a margem de 0,11 para ~1,0, um fator
+de 9, e para aí.
+
+### A cabeça de continuação, e o que ela ensina sobre a causa
+
+Fechar os 14× que sobram exige prever terminação, e isso é **desvio do paper** — a marca
+`+cont` na variante existe para que uma execução com ela nunca divida identidade com uma
+sem. `MuZeroConfig.cabeca_cont` a liga.
+
+O ponto de projeto é que **`search/mcts.py` não muda uma linha**. A árvore já lê `done` da
+dinâmica, já para a descida num nó terminal, já não o expande e já zera o valor dele no
+backup — tudo isso existe desde que o AlphaZero foi escrito. O que faltava era alguém dizer
+`done`: a `DinamicaAprendida` devolvia zeros por não ter quem previsse.
+
+**E a cabeça sozinha não conserta nada.** Medido em bancada, 30 iterações, o par que atribui:
+
+| | `cont` sozinha | `cont` + máscara |
+|---|---:|---:|
+| P(fim \| ação **letal**) | 0,0073 | **0,982** |
+| P(fim \| ação **segura**) | 0,0069 | 0,0066 |
+| ordena toda letal abaixo de toda segura | **34,5%** | **100%** |
+| margem no Q que a árvore monta | **−0,11** | **+1,53** |
+
+Sozinha, ela dá 0,73% de chance de fim a uma ação que mata e 0,69% a uma que não mata —
+indistinguíveis. Ela colapsou em "sempre continua", que é o mínimo da entropia cruzada
+quando os positivos são **0,063%** da fita. Não é falta de capacidade: é a mesma falta de
+cobertura que já cegava a cabeça escalar.
+
+A supervisão que faltava já existia e é de graça: **a própria máscara**. Em cada estado
+visitado o ambiente já disse quais das três ações matam — o agente recebe esse vetor a cada
+passo e ele já está no buffer. Treinar a cabeça contra ele, para as três ações a partir do
+estado da raiz, leva a cobertura de 0,063% para os mesmos **11,57%** que a árvore consulta.
+Não é simulação contrafactual nem espiada no futuro: é ensinar ao modelo o que o agente já
+sabe. Custa ~60% mais chamadas de `g` por passo de gradiente com `unroll = 5`.
+
+Com ela, a ordenação vai a **100%** — contra os 25,1% da cabeça escalar e os 34,5% da cabeça
+de terminação sem cobertura. A margem no Q da árvore fica em +1,53 já com um valor de
+bancada mal treinado, e ela **escala com V**: no regime da execução de 5 M, onde V ≈ 13,4,
+o terminal zera o futuro inteiro e a margem tende às 14,4 reais.
+
+O braço é `apendice_h_f_cont` e ele é a soma das três coisas — a coluna do Apêndice H, a
+cabeça categórica do F, e a terminação. `cont` e `cont_sem_mascara` são o par de atribuição,
+e a previsão pré-registrada do segundo é que ele fique **inerte**, indistinguível do
+controle. Se ele não ficar, a leitura de cobertura deste documento está errada e precisa ser
+reescrita.
+
+### `apendice_h_cont`: o instrumento funcionou e o objetivo quebrou
+
+O braço rodou. **6,39** de score, contra os 69,73 do `apendice_h`. E as duas metades desse
+resultado apontam para lados opostos, então convém separá-las antes de qualquer conclusão.
+
+#### A cabeça de terminação fez exatamente o que prometia
+
+Medido no checkpoint de 5 M, o mesmo instrumento que mediu o `apendice_h`:
+
+| | `apendice_h` | `apendice_h_cont` |
+|---|---:|---:|
+| P(fim \| ação **letal**) | — | **0,9998** |
+| P(fim \| ação **segura**) | — | 0,0002 |
+| ordena letal abaixo de segura | 25,1% | **100%** |
+| **corr(Q imaginado, Q real)** | **0,084** | **0,964** |
+| margem vista / margem real | 0,11 / 14,38 | 5,20 / 6,32 |
+
+A correlação entre o Q que a árvore usa e o Q verdadeiro subiu **11×**. A margem capturada
+foi de 0,8% da real para **82%**. E o número que fecha: o ganho da busca sobre o prior, que
+era negativo em **todos** os pontos do `apendice_h`, virou positivo em todos:
+
+| passos | 1 M | 2 M | 3 M | 4 M | 5 M |
+|---|---:|---:|---:|---:|---:|
+| `apendice_h` | −2,3 | −0,1 | −8,9 | −5,1 | −5,2 |
+| `apendice_h_cont` | +0,1 | +0,9 | **+0,8** | **+10,8** | **+6,9** |
+
+**Pela primeira vez neste repositório a busca do MuZero é operador de melhoria de
+política.** A tese de que o vão era terminação, e não orçamento de busca, `c_puct` ou
+capacidade do modelo, está confirmada.
+
+#### E o agente parou de comer
+
+As causas de fim das duas execuções são **espelhadas**:
+
+| | colisão | fome | tabuleiro cheio |
+|---|---:|---:|---:|
+| `apendice_h` | **99,4%** | 0,4% | 0,2% |
+| `apendice_h_cont` | **0,6%** | **99,4%** | 0,0% |
+
+A cabeça resolveu colisão por completo. E a supervisão que a faz funcionar — a máscara de
+ação — **só conhece colisão**: ela marca o que mata no passo seguinte, e inanição é um
+processo de ~100 passos que nenhum modelo de um passo enxerga. Sobrou uma árvore que é um
+desviador de colisão quase perfeito e cega para fome, e a política ótima disso é **andar em
+círculo**.
+
+O momento em que as curvas se separam diz que é colapso de exploração, não degradação
+tardia. Aos 500 mil passos as duas estão empatadas em ~1 ponto com ~96% de fome — o regime
+inicial normal. O `apendice_h` sai disso em 1 M (18,20 com 11% de fome); o
+`apendice_h_cont` está em 0,55 com **100% de fome** e nunca sai. A cabeça entregou uma
+política de sobrevivência localmente ótima antes de o agente ter qualquer motivo para comer.
+
+#### O contrapeso está no paper
+
+`temp_passos = 30` é o agendamento de **jogo de tabuleiro**: τ alto nos primeiros lances,
+frio no resto. Com episódios de ~480 lances isso deixa **94% de cada episódio em τ = 0,25**
+desde a primeira iteração. O Apêndice D descreve um segundo agendamento, para Atari, e ele
+é o oposto: amostrar das contagens de visita **durante o episódio inteiro**, com τ em
+degraus por fração do treino — 1,0 na primeira metade, 0,5 no terceiro quarto, 0,25 no
+último. `temp_esquema = "treino"` é esse, já estava implementado, e é uma variável só a
+partir da execução que falhou. É o braço `apendice_h_cont_temp`.
+
+Se ele também não sair do círculo, a causa é a recompensa esparsa e não a temperatura — e
+aí o próximo é `apendice_h_f_cont`, para dar ao valor a resolução de preferir comer mais
+cedo em vez de só não morrer.
+
+**Um registro que vale para a leitura do repositório inteiro:** nem o `06_alphazero` nem o
+`07_muzero` usam o *shaping* potencial que o `01_ppo` liga por padrão (`shaping_start =
+0,5`, decaindo a zero em 25% do treino). O AlphaZero chega a 81,91 sem ele porque o
+simulador exato torna a sobrevivência barata e o crédito da maçã chega pela busca. O MuZero
+chegava a 69,73 sem ele porque colisão era a restrição que mordia. Com colisão resolvida, a
+recompensa esparsa passou a ser a única coisa a otimizar — e é a primeira vez que a
+diferença aparece num número.

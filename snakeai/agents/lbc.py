@@ -108,7 +108,7 @@ import keras
 import numpy as np
 import tensorflow as tf
 
-from ..bandit import BanditUCB
+from ..bandit import BanditUCB, PopulacaoDeBandits
 from ..env.vec_snake import N_ACTIONS, VecSnake
 from ..eval import MASK_NEG
 from ..nets import build_actor_critic_populacao
@@ -322,6 +322,14 @@ class LBCConfig(BaseConfig):
     concentracao_omega: float = 9.0
 
     # ------------------------------------------------------------------- MAB
+    #: **A Assumption 1 do paper.** `True` pendura as `N` cabeças num tronco só; `False`
+    #: dá um tronco a cada política, que é o que o paper assume. Ver
+    #: `build_actor_critic_populacao` e `docs/LBC.md` §2.15 — o compartilhamento foi
+    #: medido custando 13,7 nats de conflito entre as cabeças e metade do orçamento de
+    #: gradiente, e a folga de tempo de parede para pagar três troncos existe (1.073 s
+    #: contra 2.689 s do PPO).
+    tronco_compartilhado: bool = True
+
     #: Padroniza os logits por estado antes de escalar por `τ`. **Ligado é o correto** —
     #: ver `MisturaBoltzmann.comportamento`. Desligar reproduz a degeneração do espaço de
     #: comportamento que matou a execução `seed0`, e serve como ablação.
@@ -337,6 +345,15 @@ class LBCConfig(BaseConfig):
     #: `snakeai/bandit.py`. 0,25 e não 0,1: com 0,1 o bandit concentrava 99,9% da massa num
     #: braço antes de ter evidência para isso.
     ucb_temperatura: float = 0.25
+    #: **O conjunto de MABs do §4.2.** `1` é o bandit único que este repositório usava;
+    #: acima disso, `PopulacaoDeBandits` com `c` em progressão geométrica de `ucb_c_min` a
+    #: `ucb_c_max`. Ver o docstring da classe: um bandit só é ponto único de falha, e foi
+    #: qual braço ele fixou que separou 61,35 de 24,82 na mesma semente.
+    n_bandits: int = 1
+    ucb_c_min: float = 0.25
+    ucb_c_max: float = 4.0
+    #: Registros entre substituições de membro (§4.2). `0` desliga.
+    mab_troca_a_cada: int = 0
     #: Retornos por braço na janela do bandit. 64 episódios por braço, com 16 braços, é
     #: cerca de um quarto do que uma iteração de 512 ambientes produz — o bandit enxerga
     #: alguns milhares de passos para trás, não a execução inteira.
@@ -344,6 +361,36 @@ class LBCConfig(BaseConfig):
     #: Episódios mínimos na janela antes de o braço ter valor estimado. Abaixo disso ele
     #: entra como não-visitado (otimista), e não com a média de duas amostras.
     mab_min_puxadas: int = 8
+    #: **Fração dos ambientes que sempre usa `ω` concentrado na política avaliada.**
+    #:
+    #: A auditoria das oito execuções encontrou uma variável, e é esta. Medindo quanto
+    #: tempo o bandit passou num braço com `ω ≈ π_alvo`:
+    #:
+    #:     61,35 → 95%   43,33 → 39%   42,77 → 92%   38,82 → 96%
+    #:     28,53 →  4%   24,82 → 23%    1,58 →  0%    0,57 → 19%
+    #:
+    #: `r(score, cobertura) = +0,77` e `r(fome, cobertura) = −0,73`. As quatro execuções de
+    #: cobertura alta são as quatro melhores, todas com fome ≤ 0,10; as de cobertura baixa
+    #: são as quatro piores, duas delas com **100% de fome**.
+    #:
+    #: O mecanismo está no docstring do `vtrace`, escrito antes de alguém precisar dele:
+    #: com `ρ̄ = 1` o crítico converge para o valor da **política de comportamento**, não da
+    #: alvo. Quando `μ ≈ π_alvo` isso dá na mesma; quando o bandit vai para `ω ≈ π2`, o
+    #: crítico de `π_alvo` passa a avaliar outra política, `π_alvo` deriva para o atrator de
+    #: andar em círculo, e **nada no alvo de valor sabe que isso é ruim** — a punição de
+    #: fome mora em estados que o comportamento nunca visita. É por isso que o PPO nunca
+    #: cai nele: sendo on-policy, a cobertura é 100% por construção.
+    #:
+    #: **Por que isto é um desvio honesto e não um sequestro do algoritmo.** O paper não
+    #: avalia uma política só — todas as `N` importam. A arena avalia `π_alvo` e é ela que
+    #: entra na tabela; essa assimetria é **nossa**, não do LBC. Garantir cobertura do que
+    #: se mede corrige o nosso protocolo de avaliação, não a escolha do meta-controlador,
+    #: que segue livre nos outros `1 − cobertura_alvo` dos ambientes.
+    #:
+    #: A faixa de `τ` que o bandit escolheu é **mantida**; só o padrão de `ω` é trocado —
+    #: `τ` já foi medido saturando em 4 e não é onde o problema está. `0` desliga.
+    cobertura_alvo: float = 0.0
+
     #: Massa reservada ao uniforme na distribuição de seleção. É o que garante que **todo**
     #: braço continue sendo medido: com 512 ambientes escolhendo ao mesmo tempo, sem piso o
     #: bandit consegue colocar todos no mesmo braço e deixar de receber dado sobre os
@@ -501,6 +548,50 @@ class LBCConfig(BaseConfig):
     #: coisa depois de 25% do orçamento, que é exatamente o defeito.
     shaping_fracs: tuple = None
 
+    #: **O `RS` do paper é um bônus INTRÍNSECO, e isto é o que ele de fato é.** No
+    #: Agent57/NGU, `h_i = (γ_i, β_i)` e o `β_i` pesa uma recompensa de **novidade**, não
+    #: um guia para o objetivo. A §2.2 substituiu isso pelo coeficiente do shaping
+    #: potencial — que é a coisa oposta: shaping empurra *para a comida*, novidade empurra
+    #: *para o que ainda não foi visto*. Com o shaping como eixo, a política de `β` alto
+    #: não ficava exploratória: ficava **guiada**, e a de `β` zero não ficava
+    #: exploratória, ficava cega (foi a π2 que morreu valendo 2,03 pontos).
+    #:
+    #: `betas` põe o eixo certo. A recompensa de cada política vira
+    #:
+    #:     r_i = r_extrínseca (com o shaping do contrato, igual para todas)
+    #:           + β_i · 1/√(visitas da célula da cabeça neste episódio)
+    #:
+    #: que é a novidade episódica do NGU na sua forma tabular — contagem em vez de k-NN
+    #: sobre embeddings, porque aqui o estado relevante é uma célula de um tabuleiro 10×10
+    #: e o k-NN existe justamente para aproximar contagem onde o estado é uma imagem.
+    #:
+    #: O pareamento é o do NGU: `β` alto com `γ` baixo (explora agora), `β` zero com o `γ`
+    #: do contrato. **A política avaliada leva `β = 0`**, então a recompensa dela continua
+    #: idêntica à do PPO e a comparação da arena segue de pé.
+    #:
+    #: `None` desliga o eixo. Escalas: a comida vale +1, então `β` na casa de 0,1–0,5 põe
+    #: a novidade na mesma ordem de grandeza de um passo de shaping, não da comida.
+    betas: tuple = None
+
+    #: **Centra a novidade antes de pesá-la por `β`, e isto não é cosmético.** O bônus cru
+    #: `1/√n` não vai a zero: medido no ambiente, ele cai de 0,83 no começo do episódio
+    #: para um **piso de ~0,68** — a cobra é obrigada a se mover, o tabuleiro tem 100
+    #: células, e visitar uma célula pela segunda vez já vale 0,71. Com `β = 0,3` isso é
+    #: ~0,2 por passo, e num episódio de 150 passos soma 30 contra as 5–10 maçãs: a
+    #: recompensa intrínseca passaria a **dominar** a extrínseca.
+    #:
+    #: Pior que dominar: um bônus positivo por passo que não termina torna **não terminar**
+    #: valioso. É literalmente o mecanismo que matou a π2 do `H_shaping` (γ = 0,999, sem
+    #: sinal positivo, aprendeu a andar em círculo) — e aqui estaríamos *pagando* por isso.
+    #:
+    #: Centrando por uma média móvel, o bônus vira "esta célula é mais nova que a média do
+    #: que ando visitando", com média zero por construção. A ordenação de trajetórias por
+    #: novidade sobrevive; o componente de sobrevivência não. Desligar reproduz o NGU cru,
+    #: que funciona em Atari porque lá os episódios terminam sozinhos.
+    betas_centrados: bool = True
+    #: Constante da média móvel que centra a novidade. Perto de 1 é lento e estável.
+    betas_ema: float = 0.99
+
     canal_fome: bool = False
 
     def __post_init__(self):
@@ -515,6 +606,8 @@ class LBCConfig(BaseConfig):
             raise ValueError(
                 f"indice_alvo={self.indice_alvo} fora da população de "
                 f"{self.n_politicas} políticas")
+        if not 0.0 <= self.cobertura_alvo < 1.0:
+            raise ValueError("cobertura_alvo tem que estar em [0, 1)")
         if self.selecao not in ("ucb", "aleatoria"):
             raise ValueError(f"selecao desconhecida: {self.selecao!r}")
         if self.ent_alvo is not None and not (
@@ -526,6 +619,14 @@ class LBCConfig(BaseConfig):
                 raise ValueError(
                     f"{nome} tem {len(v)} valores mas n_politicas={self.n_politicas}. "
                     "Os dois descrevem a mesma população — passe os dois juntos.")
+        if self.betas is not None and len(self.betas) != self.n_politicas:
+            raise ValueError(
+                f"betas tem {len(self.betas)} valores mas n_politicas="
+                f"{self.n_politicas}. Os dois descrevem a mesma população.")
+        if self.betas is not None and float(self.betas[self.indice_alvo]) != 0.0:
+            raise ValueError(
+                "a política avaliada tem que ter beta=0: é o que mantém a recompensa dela "
+                "idêntica à do PPO e a comparação da arena de pé. Ponha o β nas outras.")
         if self.shaping_fracs is not None and self.shapings is None:
             raise ValueError(
                 "shaping_fracs sem shapings não faz nada: o agendamento por política só "
@@ -561,7 +662,8 @@ class LBC(AgentBase):
                             canal_fome=cfg.canal_fome)
         self.model = model or build_actor_critic_populacao(
             cfg.board_size, cfg.net, n_politicas=cfg.n_politicas,
-            canais=self.env.n_channels)
+            canais=self.env.n_channels,
+            tronco_compartilhado=cfg.tronco_compartilhado)
         self.optimizer = self._novo_otimizador()
         self.obs, self.mask = self.env.reset()
 
@@ -574,12 +676,32 @@ class LBC(AgentBase):
             n_faixas=cfg.n_faixas_tau, concentracao=cfg.concentracao_omega,
             padronizar=cfg.logits_padronizados,
             rng=np.random.default_rng(cfg.seed + 3))
-        self.mab = BanditUCB(self.espaco.n_bracos, c=cfg.ucb_c, janela=cfg.janela_mab,
-                             temperatura=cfg.ucb_temperatura,
-                             min_puxadas=cfg.mab_min_puxadas,
-                             piso_uniforme=cfg.mab_piso_uniforme,
-                             rng=np.random.default_rng(cfg.seed + 4))
+        comum = dict(janela=cfg.janela_mab, temperatura=cfg.ucb_temperatura,
+                     min_puxadas=cfg.mab_min_puxadas,
+                     piso_uniforme=cfg.mab_piso_uniforme)
+        if cfg.n_bandits > 1:
+            self.mab = PopulacaoDeBandits(
+                self.espaco.n_bracos, c_min=cfg.ucb_c_min, c_max=cfg.ucb_c_max,
+                n_membros=cfg.n_bandits, troca_a_cada=cfg.mab_troca_a_cada,
+                rng=np.random.default_rng(cfg.seed + 4), **comum)
+        else:
+            self.mab = BanditUCB(self.espaco.n_bracos, c=cfg.ucb_c,
+                                 rng=np.random.default_rng(cfg.seed + 4), **comum)
         self.rng = np.random.default_rng(cfg.seed + 1)
+
+        #: Contagem de visitas por célula, **dentro do episódio** — o denominador da
+        #: novidade do §... ver `LBCConfig.betas`. Zera quando o episódio daquele ambiente
+        #: acaba, que é o que faz a novidade ser *episódica* e não global: no NGU a
+        #: memória de novidade também é reiniciada a cada episódio, senão o bônus some
+        #: depois dos primeiros milhares de passos e o eixo `β` deixa de existir.
+        self.betas = (None if cfg.betas is None
+                      else np.asarray(cfg.betas, dtype=np.float32))
+        self._visitas = (None if cfg.betas is None else
+                         np.zeros((cfg.num_envs, cfg.board_size, cfg.board_size),
+                                  dtype=np.int32))
+        #: Média móvel da novidade crua — o que a centragem subtrai. Ver
+        #: `LBCConfig.betas_centrados`.
+        self._novidade_media = None
 
         #: Coeficiente de entropia **realimentado** — estado do agente, não agendamento.
         #: Ver `LBCConfig.ent_alvo`.
@@ -615,6 +737,16 @@ class LBC(AgentBase):
             marcas.append("selecao_" + cfg.selecao)
         if cfg.n_politicas != type(cfg).n_politicas:
             marcas.append(f"pop{cfg.n_politicas}")
+        if cfg.cobertura_alvo > 0:
+            marcas.append(f"cob{cfg.cobertura_alvo:g}")
+        if cfg.rho_barra != type(cfg).rho_barra:
+            marcas.append(f"rho{cfg.rho_barra:g}")
+        if not cfg.tronco_compartilhado:
+            marcas.append("troncos_livres")
+        if cfg.betas is not None:
+            marcas.append("H_beta")
+        if cfg.n_bandits > 1:
+            marcas.append(f"mabs{cfg.n_bandits}")
         if cfg.shapings is not None:
             marcas.append("H_shaping")
         if cfg.concentracao_omega != type(cfg).concentracao_omega:
@@ -666,6 +798,40 @@ class LBC(AgentBase):
                         else max(0.0, float(inicio[i]) * (1.0 - f / fr)))
         return saida
 
+    def _novidade(self, done):
+        """`1/√(visitas da célula da cabeça neste episódio)`, `(N,)`. Novidade episódica.
+
+        É a forma tabular do módulo de novidade episódica do NGU: lá o denominador é uma
+        contagem aproximada por k-NN sobre embeddings, porque o estado é uma imagem de
+        Atari; aqui o estado que importa é uma célula de um tabuleiro 10×10 e a contagem é
+        exata. `1/√n` é a forma clássica do bônus baseado em contagem — a primeira visita
+        vale 1, a quarta vale 0,5, a centésima vale 0,1.
+
+        Lê `env.head` **depois** do passo, que é a célula recém-ocupada. Os ambientes que
+        terminaram já foram reiniciados pelo `VecSnake`, então a contagem deles zera aqui e
+        a célula inicial do episódio novo conta como primeira visita — que é exatamente o
+        que "episódica" quer dizer.
+
+        Devolve `(o que entra na recompensa, o valor cru)`. Os dois diferem quando
+        `betas_centrados` está ligado, e é o cru que vai para o log: uma novidade centrada
+        tem média zero por construção, então logá-la não diria nada.
+        """
+        self._visitas[np.asarray(done, dtype=bool)] = 0
+        cab = self.env.head
+        linhas = np.arange(self.cfg.num_envs)
+        self._visitas[linhas, cab[:, 0], cab[:, 1]] += 1
+        n = self._visitas[linhas, cab[:, 0], cab[:, 1]]
+        crua = 1.0 / np.sqrt(n.astype(np.float32))
+
+        m = float(crua.mean())
+        self._novidade_media = (m if self._novidade_media is None else
+                                self.cfg.betas_ema * self._novidade_media
+                                + (1.0 - self.cfg.betas_ema) * m)
+        if not self.cfg.betas_centrados:
+            return crua, crua
+        # devolve (o que entra na recompensa, o que entra no log)
+        return crua - np.float32(self._novidade_media), crua
+
     # ------------------------------------------------------------- comportamento
     def competencia_por_membro(self):
         """Quanto rende um comportamento concentrado em **cada** política. `(P+1,)`.
@@ -707,6 +873,18 @@ class LBC(AgentBase):
             bracos = self.mab.amostrar(idx.size)
         else:
             bracos = self.rng.integers(0, self.mab.n, size=idx.size)
+
+        if self.cfg.cobertura_alvo > 0.0:
+            # Piso de cobertura da política avaliada — ver `LBCConfig.cobertura_alvo`.
+            # Troca só o **padrão de ω**, preservando a faixa de `τ` que o bandit escolheu:
+            # `braço = faixa · n_padrões + padrão`.
+            n_pad = len(self.espaco.padroes)
+            forcar = self.rng.random(idx.size) < self.cfg.cobertura_alvo
+            if forcar.any():
+                bracos = np.asarray(bracos, dtype=np.int64).copy()
+                bracos[forcar] = ((bracos[forcar] // n_pad) * n_pad
+                                  + min(self.indice_alvo, n_pad - 1))
+
         tau, omega = self.espaco.amostrar(bracos)
         self.braco[idx] = bracos
         self.tau[idx] = tau
@@ -776,7 +954,7 @@ class LBC(AgentBase):
         gamma_ref = cfg.gamma
         gammas_f = self.gammas.astype(np.float32)
         scores, vitorias = [], 0
-        entropias = []
+        entropias, novidades = [], []
 
         for t in range(T):
             obs_buf[t], mask_buf[t] = self.obs, self.mask
@@ -792,8 +970,17 @@ class LBC(AgentBase):
             self.obs, self.mask, r, d, info = self.env.step(
                 a, 0.0 if shaping_i is not None else shaping, gamma_ref)
             self.registra_fim(info)
+            novidade = crua = None
+            if self.betas is not None:
+                novidade, crua = self._novidade(d)
+                novidades.append(float(crua.mean()))
             if shaping_i is None:
                 rew_buf[t] = r[:, None]
+                if novidade is not None:
+                    # `r_i = r_extrinseca + β_i · novidade`. A avaliada tem β = 0, então a
+                    # coluna dela sai **idêntica** à recompensa do PPO — é o que sustenta a
+                    # comparação da arena.
+                    rew_buf[t] = rew_buf[t] + self.betas[None, :] * novidade[:, None]
             else:
                 # `r` é a esparsa pura. Cada política soma o seu shaping, calculado com o
                 # **seu** γ: o potencial `γΦ' − Φ` só é invariante para a política cujo γ
@@ -802,6 +989,8 @@ class LBC(AgentBase):
                 delta = (gammas_f[None, :] * info["phi_new"][:, None]
                          - info["phi_old"][:, None]) * vale                      # (N, P)
                 rew_buf[t] = r[:, None] + shaping_i[None, :] * delta
+                if novidade is not None:
+                    rew_buf[t] = rew_buf[t] + self.betas[None, :] * novidade[:, None]
             done_buf[t] = d.astype(np.float32)
 
             if info["trunc_idx"].size:      # fome é truncamento, não terminação
@@ -842,12 +1031,24 @@ class LBC(AgentBase):
             "wins": vitorias,
             "shaping": shaping if shaping_i is None else float(shaping_i.mean()),
             "entropia_comportamento": float(np.mean(entropias)),
+            #: Bônus médio de novidade. Cai ao longo do episódio (as células repetem) e ao
+            #: longo do treino (a cobra fica mais longa e revisita mais). Colado em 1,0 é
+            #: sinal de que os episódios estão curtos demais para a novidade significar
+            #: algo; perto de 0 é o eixo `β` tendo deixado de existir.
+            "novidade_media": (float(np.mean(novidades)) if novidades else float("nan")),
             "tau_medio": float(self.tau.mean()),
             #: Quão longe a mistura está de usar uma política só. 0 é one-hot (o caso
             #: Agent57), `log N` é uniforme. É a medida direta de "o mapeamento é híbrido
             #: ou degenerou?".
             "omega_entropia": float(
                 -(self.omega * np.log(self.omega + 1e-12)).sum(1).mean()),
+            #: **A variável que a auditoria das oito execuções isolou.** Fração dos
+            #: ambientes cujo `ω` no ar está concentrado na política avaliada — a cobertura
+            #: que o V-trace precisa para que o crítico de `π_alvo` avalie `π_alvo`, e não
+            #: `μ`. Abaixo de ~0,3 as quatro piores execuções; acima de 0,9 as quatro
+            #: melhores. Ver `LBCConfig.cobertura_alvo`.
+            "cobertura_alvo": float(
+                (self.espaco.padrao_de(self.braco) == self.indice_alvo).mean()),
             **self.mab.resumo(),
             **self._stats_competencia(),
         }
@@ -936,7 +1137,8 @@ class LBC(AgentBase):
                 / (abs(valor.reshape(-1, P).mean(0)[self.indice_alvo]) + 1e-8)),
         }
         return (vs.reshape(T * N, P), adv.reshape(T * N, P),
-                logp.astype(np.float32), valor_plano.astype(np.float32), diag)
+                logp.astype(np.float32), valor_plano.astype(np.float32),
+                logp_all_np.astype(np.float32), diag)
 
     @staticmethod
     def _diversidade(logp_all):
@@ -976,7 +1178,8 @@ class LBC(AgentBase):
     # ----------------------------------------------------------------- update
     @staticmethod
     @tf.function(reduce_retracing=True)
-    def _train_step(model, optimizer, obs, mask, act, logp_ref, adv, vs, val_ref,
+    def _train_step(model, optimizer, obs, mask, act, logp_ref, logp_all_ref,
+                    adv, vs, val_ref,
                     clip_eps, vf_clip, ent_coef, vf_coef, ativo, normalizar_vantagem,
                     usar_clip):
         """Um passo de gradiente sobre a **população inteira**, num forward só.
@@ -1050,9 +1253,23 @@ class LBC(AgentBase):
         grads = tape.gradient(perda, model.trainable_variables)
         optimizer.apply_gradients(zip(grads, model.trainable_variables))
 
-        # estimador k3 do KL — não-negativo e de baixa variância, como no PPO —, agora
-        # **por política**: ver `LBCConfig.kl_por_politica`
-        kl_p = tf.reduce_mean(tf.exp(log_razao) - 1.0 - log_razao, axis=0)   # (P,)
+        # KL **exato**, por política, sobre as quatro ações — e não o estimador k3 do PPO.
+        #
+        # O k3 (`exp(r) − 1 − r`) só estima `KL(π_ref ‖ π)` quando as amostras vêm de
+        # `π_ref`. No PPO vêm: ele é on-policy. Aqui vêm de `μ`, a **mistura**, e o
+        # estimador passa a pesar cada ação por `μ(a)` em vez de `π_ref(a)` — uma ação
+        # que `π_ref` quase nunca toma mas `μ` toma direto entra com peso enorme e
+        # `exp(log_razao)` vira `exp(13)`. Foi assim que o `fiel_ao_paper` registrou
+        # `kl = 2,08e5` com `clipfrac = 0,25`: a política tinha andado normalmente e o
+        # instrumento é que estava medindo outra coisa. Com o freio de KL amarrado nesse
+        # número, 91% das iterações "estouraram" e o orçamento caiu para 44 de 128.
+        #
+        # É a MESMA assimetria da §2.16, um andar acima: um estimador off-policy usado
+        # como se fosse on-policy. Aqui não há por que estimar — `logp_all` inteiro está
+        # no grafo, e a soma sobre 4 ações é exata, não-negativa e sem variância.
+        p_ref = tf.where(mask3, tf.exp(logp_all_ref), tf.zeros_like(logp_all_ref))
+        d_log = tf.where(mask3, logp_all_ref - logp_all, tf.zeros_like(logp_all))
+        kl_p = tf.reduce_mean(tf.reduce_sum(p_ref * d_log, axis=-1), axis=0)   # (P,)
         clipfrac = tf.reduce_mean(
             tf.cast(tf.greater(tf.abs(razao - 1.0), clip_eps), tf.float32))
         return (tf.reduce_mean(pg_por_politica), tf.reduce_mean(v_por_politica),
@@ -1085,7 +1302,7 @@ class LBC(AgentBase):
         ativo = np.ones(P, dtype=np.float32)
         teto_kl = cfg.target_kl * 1.5 if cfg.target_kl else float("inf")
         diag = {}
-        t_logp_ref = t_val_ref = None
+        t_logp_ref = t_val_ref = t_logp_all_ref = None
         for _ in range(cfg.epochs):
             # Os **alvos** são recalculados a cada época (é aí que o V-trace paga: `μ` está
             # gravado, então cada época recorrige contra a política que existe agora). A
@@ -1094,10 +1311,11 @@ class LBC(AgentBase):
             # fosse recalculada por época, o clip só limitaria o passo *dentro* de cada
             # época e a política poderia andar 4 × 0,2 sem nada reclamar — que é justamente
             # o que não pode acontecer.
-            vs, adv, logp, valor, diag = self._alvos(lote)
+            vs, adv, logp, valor, logp_all, diag = self._alvos(lote)
             if t_logp_ref is None:
                 t_logp_ref = tf.convert_to_tensor(logp)
                 t_val_ref = tf.convert_to_tensor(valor)
+                t_logp_all_ref = tf.convert_to_tensor(logp_all)
             t_vs = tf.convert_to_tensor(vs)
             t_adv = tf.convert_to_tensor(adv)
             rng.shuffle(idx)
@@ -1107,6 +1325,7 @@ class LBC(AgentBase):
                     self.model, self.optimizer,
                     tf.gather(tensores["obs"], sl), tf.gather(tensores["mask"], sl),
                     tf.gather(tensores["act"], sl), tf.gather(t_logp_ref, sl),
+                    tf.gather(t_logp_all_ref, sl),
                     tf.gather(t_adv, sl), tf.gather(t_vs, sl),
                     tf.gather(t_val_ref, sl), *escalares,
                     tf.convert_to_tensor(ativo), cfg.normalizar_vantagem,

@@ -154,3 +154,73 @@ def test_a_failed_parity_check_does_not_throw_away_the_export(tmp_path, monkeypa
     assert rel["fp32_paridade"] == {"erro": "ValueError: boom"}
     assert (tmp_path / "falha" / "modelo.keras").exists()
     assert (tmp_path / "falha" / "modelo_fp32.tflite").exists()
+
+
+# --------------------------------------- a sondagem sai do modelo, não da convenção
+def test_a_sondagem_respeita_a_forma_que_o_modelo_declara():
+    """`np.zeros((1, b, b, canais))` só serve para quem recebe um tabuleiro.
+
+    Dois `self.model` deste repositório não recebem: o **ator do DreamerV3**, que consome
+    `(B, deter + dim_z)`, e o **modelo recorrente do MEME**, que tem quatro entradas. Com a
+    sondagem fixa, `canais_do_modelo` devolvia 1.280 para o ator e a linha montava um
+    `(1, 10, 10, 1280)` que ele recusa — na **penúltima célula** do notebook, depois do
+    treino inteiro.
+    """
+    import keras                                               # noqa: PLC0415
+
+    from snakeai.export import canais_do_modelo, entradas_de_sondagem  # noqa: PLC0415
+
+    tabuleiro = build_q_network(net="resnet_tiny")
+    sonda = entradas_de_sondagem(tabuleiro, 10, canais=canais_do_modelo(tabuleiro))
+    assert [e.shape for e in sonda] == [(1, 10, 10, 5)]
+
+    vetor = keras.Model(*(lambda i: (i, keras.layers.Dense(3)(i)))(
+        keras.Input(shape=(1280,))))
+    assert [e.shape for e in entradas_de_sondagem(vetor, 10)] == [(1, 1280)]
+
+    b = keras.Input((10, 10, 5), name="board")
+    e = keras.Input((7,), name="extras")
+    h = keras.Input((16,), name="h")
+    junto = keras.layers.Concatenate()([keras.layers.Flatten()(b), e, h])
+    multi = keras.Model([b, e, h], keras.layers.Dense(3)(junto))
+    assert [x.shape for x in entradas_de_sondagem(multi, 10)] == [
+        (1, 10, 10, 5), (1, 7), (1, 16)]
+
+
+def test_medir_latencia_funciona_com_modelo_de_varias_entradas():
+    """O caminho que estourava: `fn(x)` com um tensor só num modelo de quatro entradas."""
+    import keras                                               # noqa: PLC0415
+
+    from snakeai.export import entradas_de_sondagem, medir_latencia  # noqa: PLC0415
+
+    b = keras.Input((10, 10, 5))
+    e = keras.Input((7,))
+    m = keras.Model([b, e], keras.layers.Dense(3)(
+        keras.layers.Concatenate()([keras.layers.Flatten()(b), e])))
+    ms = medir_latencia(lambda x: m(x, training=False), repeticoes=3, aquecimento=1,
+                        entradas=entradas_de_sondagem(m, 10))
+    assert ms > 0.0
+
+
+def test_exportar_um_modelo_de_varias_entradas_nao_estoura(tmp_path):
+    """De ponta a ponta, sem paridade: é o que a célula de exportação do `13_meme` faz.
+
+    A paridade é pulada para políticas com memória — um `.tflite` que recebe só a
+    observação não reproduz uma política cujo `argmax` depende do estado recorrente, e
+    "as ações batem" seria uma afirmação sobre outra coisa.
+    """
+    import keras                                               # noqa: PLC0415
+
+    b = keras.Input((10, 10, 5), name="board")
+    e = keras.Input((7,), name="extras")
+    h = keras.Input((16,), name="h")
+    junto = keras.layers.Concatenate()([keras.layers.Flatten()(b), e, h])
+    logits = keras.layers.Dense(N_ACTIONS, name="logits")(junto)
+    novo_h = keras.layers.Dense(16, name="h2")(junto)
+    m = keras.Model([b, e, h], [logits, novo_h])
+
+    rel = export_model(m, out_dir=str(tmp_path / "multi"), formatos=("fp32",),
+                       validar=False)
+    assert rel["entradas"] == [[10, 10, 5], [7], [16]]
+    assert rel["tf_ms"] > 0.0 and rel["fp32_ms"] > 0.0
+    assert (tmp_path / "multi" / "modelo_fp32.tflite").exists()

@@ -507,19 +507,88 @@ class AgentBase:
         """
         return {}
 
+    def aquecer(self, verbose=True):
+        """Constrói o que nasce **preguiçoso**, antes de tentar restaurar qualquer coisa.
+
+        Keras cria os pesos de uma camada na primeira passada, e os *slots* de um otimizador
+        na primeira `apply_gradients`. Num agente recém-construído esses objetos existem e
+        estão **vazios** — e restaurar um checkpoint dentro deles não falha: `m.weights` é
+        uma lista vazia, o laço de restauração não itera nada, e a camada nasce aleatória
+        na primeira passada seguinte, já depois de o `global_step` ter voltado ao valor
+        gravado.
+
+        Foi exatamente isso que aconteceu com o DreamerV3: `gru` e `entrada_gru` são
+        `Layer` cruas (é a mesma razão de o `tools/tabela_parametros._aquece` existir), e
+        `retomar()` devolvia `True` com a recorrência do modelo do mundo **sorteada de
+        novo**. O mesmo §1.4 da revisão, um nível abaixo.
+
+        O padrão faz uma jogada com a política, que é o caminho que toca as camadas que a
+        política usa. Quem tem otimizador preguiçoso, ou peça que a política não visita,
+        sobrescreve — ver `DreamerV3.aquecer`.
+        """
+        try:
+            canais = getattr(getattr(self, "env", None), "n_channels", CONTRATO["n_channels"])
+            b = self.cfg.board_size
+            obs = np.zeros((2, b, b, canais), dtype=np.float32)
+            self.politica()(obs, np.ones((2, 3), dtype=bool))
+        except Exception as e:                          # pragma: no cover
+            if verbose:
+                print(f"[checkpoint] aquecimento pulado: {e!r}")
+
+    def otimizadores(self):
+        """Os otimizadores cujo **estado interno** viaja no checkpoint.
+
+        Isto é o item central do padrão: a documentação do PyTorch separa "salvar para
+        inferência" de "salvar um checkpoint geral para inferência **e/ou retomar o
+        treino**", e a diferença é exatamente o `state_dict` do otimizador — os momentos do
+        Adam, os acumuladores do RMSprop, o contador de passos. O Stable-Baselines3 põe o
+        `*.optimizer.pth` dentro do mesmo `.zip` do `policy.pth` pelo mesmo motivo.
+
+        Sem eles, retomar zera o momento e o primeiro passo depois da retomada é um passo
+        de SGD puro com o learning rate de um treino já adiantado. Num orçamento em que a
+        sessão gratuita cai várias vezes, isso é um solavanco por queda.
+
+        Devolve `{nome: otimizador}`. O padrão cobre os onze agentes de um otimizador só;
+        DreamerV3 (três) e MEME (três) sobrescrevem.
+
+        **O que continua não retomando**, e está escrito porque é limitação e não descuido:
+
+        * o **replay buffer** — nem o SB3 o salva por padrão, e um `save_replay_buffer`
+          aqui seriam centenas de MB por tag. DQN, Rainbow e MEME recomeçam com a memória
+          vazia, e por isso uma execução retomada não é equivalente a uma contínua;
+        * os **pré-condicionadores de segunda ordem** — o K-FAC do ACKTR, o EK-FAC do
+          ACEKTR e os fatores de Lie do ASINGD não são variáveis de um
+          `keras.optimizers.Optimizer`, são estado de objetos próprios em `snakeai/kfac.py`.
+          Eles se reconstroem em `on_model_reloaded` e voltam a aquecer do zero.
+        """
+        opt = getattr(self, "optimizer", None)
+        return {"otimizador": opt} if opt is not None else {}
+
     def _pesos_extra(self):
         return {f"{nome}/{i}": np.asarray(v)
                 for nome, m in self.modelos_extra().items()
                 for i, v in enumerate(m.weights)}
 
+    #: Prefixo das variáveis de otimizador dentro do `.npz`. Separado dos pesos de modelo
+    #: por um nome que nenhum modelo pode ter, para que um agente com um `modelos_extra()`
+    #: chamado "otimizador" não sobrescreva o estado do otimizador dele.
+    PREFIXO_OPT = "__opt__"
+
+    def _estado_otimizadores(self):
+        saida = {}
+        for nome, opt in self.otimizadores().items():
+            for i, v in enumerate(getattr(opt, "variables", []) or []):
+                saida[f"{self.PREFIXO_OPT}{nome}/{i}"] = np.asarray(v)
+        return saida
+
     def _salvar_extra(self, tag):
-        pesos = self._pesos_extra()
+        pesos = {**self._pesos_extra(), **self._estado_otimizadores()}
         if pesos:
             np.savez(self._caminho(tag, "npz"), **pesos)
 
-    def _carregar_extra(self, tag):
+    def _carregar_extra(self, tag, caminho=None):
         """Devolve `True` se havia pesos extras para carregar."""
-        caminho = self._caminho(tag, "npz")
+        caminho = caminho or self._caminho(tag, "npz")
         extras = self.modelos_extra()
         if not extras or not os.path.exists(caminho):
             return False
@@ -530,6 +599,53 @@ class AgentBase:
                     if chave in dados:
                         v.assign(dados[chave])
         return True
+
+    def _carregar_otimizadores(self, tag, caminho=None, verbose=True):
+        """Devolve os otimizadores restaurados. Chamado **depois** de `on_model_reloaded`.
+
+        A ordem importa: quase todo agente reconstrói o otimizador ali (ele aponta para as
+        variáveis do modelo antigo, que acabou de ser trocado), e restaurar antes disso
+        encheria um objeto que seria jogado fora na linha seguinte.
+
+        Uma incompatibilidade de forma **não** derruba a retomada. Um `.npz` gravado antes
+        deste campo, ou por uma configuração de otimizador diferente, é motivo para
+        recomeçar o momento — não para perder 5 M de passos de treino.
+        """
+        caminho = caminho or self._caminho(tag, "npz")
+        opts = self.otimizadores()
+        if not opts or not os.path.exists(caminho):
+            return []
+        restaurados, ignorados = [], []
+        with np.load(caminho) as dados:
+            for nome, opt in opts.items():
+                variaveis = list(getattr(opt, "variables", []) or [])
+                if not variaveis:
+                    continue
+                prefixo = f"{self.PREFIXO_OPT}{nome}/"
+                gravadas = sum(1 for k in dados.files if k.startswith(prefixo))
+                if gravadas == 0:
+                    continue
+                # Contagem **estrita**: um otimizador ainda não construído tem duas
+                # variáveis (`iterations` e o learning rate) contra as dezenas do
+                # checkpoint, e restaurar só essas duas devolveria um passo com o contador
+                # certo e o momento zerado — pior que não restaurar, porque parece que deu.
+                if gravadas != len(variaveis):
+                    ignorados.append(f"{nome} ({gravadas} gravadas, "
+                                     f"{len(variaveis)} construídas)")
+                    continue
+                chaves = [f"{prefixo}{i}" for i in range(len(variaveis))]
+                if any(tuple(v.shape) != dados[c].shape
+                       for v, c in zip(variaveis, chaves)):
+                    ignorados.append(nome)
+                    continue
+                for v, c in zip(variaveis, chaves):
+                    v.assign(dados[c])
+                restaurados.append(nome)
+        if verbose and ignorados:
+            print(f"[checkpoint] estado do otimizador ignorado ({'; '.join(ignorados)}): "
+                  "não bate com o otimizador deste agente. O treino continua; o momento "
+                  "recomeça do zero.")
+        return restaurados
 
     def salvar(self, tag="last"):
         self.model.save(self._caminho(tag, "keras"))
@@ -550,8 +666,22 @@ class AgentBase:
         with open(self._caminho(tag, "json"), "w", encoding="utf-8") as f:
             json.dump(estado, f, ensure_ascii=False)
 
-    def retomar(self, tag="last", verbose=True):
+    #: Como os três arquivos de um checkpoint se chamam dentro de uma pasta de execução —
+    #: `modelos/last.keras`, `modelos/last.npz`, `modelos/last.json` — contra o
+    #: `{algo}_{tag}.{ext}` do `ckpt_dir`. São dois esquemas de nome para o mesmo trio, e
+    #: `_arquivos_de` é o único lugar que sabe disso.
+    def _arquivos_de(self, tag, de=None):
+        if de is None:
+            return {e: self._caminho(tag, e) for e in ("keras", "npz", "json")}
+        return {e: os.path.join(de, f"{tag}.{e}") for e in ("keras", "npz", "json")}
+
+    def retomar(self, tag="last", verbose=True, de=None):
         """Retoma do checkpoint. O Colab derruba a sessão — é questão de quando.
+
+        `de` aponta para a pasta `modelos/` de uma **execução gravada** em vez do
+        `ckpt_dir`. É o que torna o `.zip` que o notebook baixa retomável: o `ckpt_dir`
+        mora na sessão do Kaggle e morre com ela, enquanto `runs/<algo>/<variante>/seed<N>/`
+        é o que se versiona, se compartilha e se recebe de volta meses depois.
 
         **Só retoma o que é a mesma execução.** `_caminho` não tem semente nem variante no
         nome — os checkpoints são `{algo}_{tag}.keras`, um par por algoritmo, de propósito:
@@ -573,7 +703,8 @@ class AgentBase:
         """
         import keras
 
-        m, s = self._caminho(tag, "keras"), self._caminho(tag, "json")
+        arqs = self._arquivos_de(tag, de)
+        m, s = arqs["keras"], arqs["json"]
         if not (os.path.exists(m) and os.path.exists(s)):
             return False
         with open(s, encoding="utf-8") as f:
@@ -585,16 +716,25 @@ class AgentBase:
         # recusá-lo quebraria retomadas legítimas de execuções antigas.
         if antiga != (None, None) and antiga != atual:
             if verbose:
-                print(f"[checkpoint] ignorado: {self._caminho(tag, 'keras')} é de "
+                print(f"[checkpoint] ignorado: {m} é de "
                       f"variante={antiga[0]!r} semente={antiga[1]!r}, e esta execução é "
                       f"variante={atual[0]!r} semente={atual[1]!r}.")
                 print("             Começando do zero. Apague a pasta de checkpoints "
                       "para não ver este aviso de novo.")
             return False
 
+        # Antes de carregar qualquer peso: camadas e otimizadores preguiçosos precisam
+        # **existir** para receberem o que está no `.npz`. Ver `aquecer`.
+        self.aquecer(verbose=verbose)
         self.model = keras.models.load_model(m)
-        self._carregar_extra(tag)
+        self._carregar_extra(tag, arqs["npz"])
         self.on_model_reloaded()
+        # **Depois** do `on_model_reloaded`: é ele que reconstrói os otimizadores, e
+        # restaurar antes encheria um objeto que seria descartado na linha seguinte.
+        restaurados = self._carregar_otimizadores(tag, arqs["npz"], verbose=verbose)
+        if verbose and restaurados:
+            print(f"[checkpoint] estado do otimizador restaurado: "
+                  f"{', '.join(restaurados)}")
         self.global_step = estado["global_step"]
         self.episodes = estado["episodes"]
         self.iteration = estado["iteration"]
@@ -707,8 +847,16 @@ class AgentBase:
                 av["global_step"] = self.global_step
                 av["episodes"] = self.episodes
                 self.evals.append(av)
+                # `fim_fome` sai do `avaliar()` desde sempre e era DESCARTADO aqui. A
+                # auditoria das oito execucoes do LBC mediu `r(score, fome) = -0,94` — a
+                # correlacao mais forte do repositorio — e so foi possivel porque o numero
+                # sobrevive no `final`. Na CURVA ele nao existia: nao dava para ver a
+                # execucao entrar no atrator de fome, so o cadaver no fim.
+                # Ver `docs/LBC.md` §2.16.
                 rec.log(self.global_step, eval_score_mean=av["score_mean"],
-                        eval_score_p95=av["score_p95"], episodes=self.episodes)
+                        eval_score_p95=av["score_p95"],
+                        eval_fim_fome=av.get("fim_fome"),
+                        episodes=self.episodes)
                 if verbose:
                     print(f"  [eval] passo {self.global_step:,} · "
                           f"score {av['score_mean']:.2f} "
@@ -731,7 +879,8 @@ class AgentBase:
 
         final = self.avaliar()
         rec.log(self.global_step, eval_score_mean=final["score_mean"],
-                eval_score_p95=final["score_p95"], episodes=self.episodes)
+                eval_score_p95=final["score_p95"],
+                eval_fim_fome=final.get("fim_fome"), episodes=self.episodes)
 
         # O melhor checkpoint é medido com o **mesmo** protocolo, e não reaproveita o
         # número da avaliação periódica: aquele veio de outra amostra, e comparar duas
@@ -849,14 +998,24 @@ class AgentBase:
         os.makedirs(pasta, exist_ok=True)
         copiados = {}
         for tag in ("last", "best"):
-            # o `.npz` acompanha o `.keras`: para o DreamerV3 é ele que carrega o modelo
-            # do mundo, e sem ele a pasta guarda um ator que não joga (§1.4 da revisão)
-            for ext in ("keras", "npz"):
+            # Os três arquivos do checkpoint, e não só o `.keras`:
+            #
+            # * o `.npz` carrega o que não cabe em `self.model` — o modelo do mundo do
+            #   DreamerV3, as três redes do MuZero, o RND e a predição de ação do MEME — e
+            #   agora também o **estado dos otimizadores** (§1.4 da revisão);
+            # * o `.json` carrega `global_step`, a curva, o `melhor`, o piso e o estado
+            #   próprio de cada agente. É o que separa "tenho os pesos" de "consigo
+            #   continuar": sem ele `retomar()` devolve `False` e o treino recomeça do zero
+            #   com o `.keras` certo do lado. E ele **só existia em `ckpt_dir`**, que mora
+            #   na sessão do Kaggle e morre com ela — enquanto esta pasta é a que se baixa,
+            #   se versiona e se recebe de volta meses depois.
+            for ext in ("keras", "npz", "json"):
                 origem = self._caminho(tag, ext)
                 if os.path.exists(origem):
                     alvo = os.path.join(pasta, f"{tag}.{ext}")
                     shutil.copyfile(origem, alvo)
-                    copiados[tag if ext == "keras" else f"{tag}+pesos"] = alvo
+                    sufixo = {"keras": "", "npz": "+pesos", "json": "+estado"}[ext]
+                    copiados[f"{tag}{sufixo}"] = alvo
         if verbose and copiados:
             mb = sum(os.path.getsize(c) for c in copiados.values()) / 1e6
             print(f"  [modelos] {', '.join(sorted(copiados))} em {pasta} ({mb:.1f} MB)")

@@ -61,6 +61,68 @@ em ~46% qualquer que seja `K`. O repositório já tinha *a outra* escala de grad
 1/2 no estado oculto, que controla o que chega em `h` — e não esta.
 
 Fica **desligado** por padrão até a medição, com os braços no `92_muzero_ablacoes`.
+
+O config de hoje não é o de nenhuma das duas variantes publicadas
+-----------------------------------------------------------------
+Este é o segundo achado, e ele explica o subtreino melhor que a aritmética do desenrolar.
+O paper descreve **duas** configurações, e elas não se misturam:
+
+===========================  ===================  =========================
+                              MuZero (Apêndice G)  MuZero Reanalyse (Ap. H)
+===========================  ===================  =========================
+amostras de gradiente/estado  0,1                  **2,0**
+peso do alvo de valor         1,0                  **0,25**
+bootstrap                     `n = 10`             `n = 5`
+replay priorizado             `α = β = 1`          idem
+busca refeita no alvo         não                  **80% das atualizações**
+rede alvo para o valor        não                  **sim**
+===========================  ===================  =========================
+
+E o que este repositório roda hoje pega **uma coluna de cada**: `epochs_por_iter = 8` com
+`batch_size = 256` dá exatamente as 2,0 amostras por estado do Reanalyse, `coef_valor` é o
+0,25 do Reanalyse — e `n_step = 10`, `per = 0`, `reanalise = 0`, sem rede alvo, são a
+coluna do MuZero puro. Duas delas nem isso: `per = 0` é uniforme, e o Apêndice G prioriza
+com `α = β = 1` em Atari; e o `normaliza_unroll` desligado contraria o "we scale the loss of
+each head by 1/K" do próprio Apêndice G.
+
+O Apêndice H é explícito sobre por que os números andam juntos: o reúso subiu de 0,1 para
+2,0 *e* "several other hyperparameters were adjusted — primarily to increase sample reuse
+and avoid overfitting of the value function". Reúso alto sem alvo fresco é a metade cara do
+Reanalyse sem a metade que a justifica: cada amostra é treinada 20× mais que no MuZero puro,
+contra um alvo de visitas produzido por uma rede `g` de dezenas de iterações atrás.
+
+Então a pergunta "o MuZero está subtreinando a rede?" tem resposta e ela não é sobre
+tamanho de lote: **ele está sobretreinando cada amostra contra um alvo velho.** O conserto
+fiel ao paper é escolher uma das duas colunas inteira. A do Reanalyse é a que está mais
+perto do que já existe aqui — faltam `n_step = 5`, `per = 1`, `reanalise = 0,8` e a rede
+alvo do bootstrap de valor, que é a única peça do Apêndice H sem implementação: `reanalise`
+refaz só o alvo de **política** do passo 0, e o alvo de valor `z` continua sendo o retorno
+de n passos gravado na coleta. Ver a nota em `reanalise`.
+
+E a busca: ver `docs/BUSCA_DEGENERADA.md`
+-----------------------------------------
+A seção final daquele documento mede por que a árvore sobre `g` não é operador de melhoria
+de política, com o mecanismo: a coleta é mascarada e a árvore não, então `g` é consultado
+sobre transições letais que compõem **11,6%** do espaço e **0,063%** da fita de treino.
+Nada em `c_puct` ou `num_simulations` toca nisso.
+
+O braço `apendice_h` rodou (`runs/muzero/unroll5_apendice_h/seed0`) e separou as duas
+metades do problema de vez:
+
+* **a destilação estava consertável e está consertada.** 49,26 → **69,73** na rede pura,
+  `perda_pi` de 3,09 para 0,56, `melhor` igual ao `last`, oscilação zerada. A hipótese do
+  §2.31 estava certa;
+* **a busca não é.** Com busca 68,09 contra 69,73 sem. Ela troca a ação do prior em
+  **0,73%** dos lances, com KL de 0,015 nats, ramificação 1,42 de 3 e `c_puct` inerte de
+  1,5 a 12. O Q que a árvore usa tem correlação **0,084** com o Q real, e comprime a
+  margem entre morrer e sobreviver de **14,38 para 0,11** — 127×.
+
+E a atribuição, que é o que aponta o conserto: `g` separa as três ações no latente melhor
+que a realidade (11,64 contra 7,58). A informação está lá; quem não a lê é a **cabeça
+escalar**, que regride para a média de um alvo bimodal e raro — ações letais são 5,7% das
+transições, a média condicional é 12,6, e ela prevê 13,13 para a letal. É exatamente o que
+o Apêndice F existe para consertar, e o braço `apendice_h_f` o traz com o suporte
+dimensionado no espaçamento do paper (249 átomos em `h`, 0,05541 contra os 0,0555 dele).
 """
 
 from __future__ import annotations
@@ -239,6 +301,97 @@ class MuZeroConfig(BaseConfig):
     #: menor que o da coleta.
     reanalise_sims: int = 0
 
+    #: **A cabeça de continuação — e ela NÃO é do paper.** O MuZero não prevê terminação:
+    #: o modelo aprende que morrer rende a recompensa terminal e segue rolando. Em Atari
+    #: isso basta. Aqui não, e o número está medido em `runs/muzero/unroll5_apendice_h`:
+    #:
+    #: ===========================  =======  ========  ========
+    #:                               letal    segura    margem
+    #: ===========================  =======  ========  ========
+    #: Q **real**                    −1,00    13,38     **14,38**
+    #: Q que o modelo **imagina**    13,13    13,24     **0,11**
+    #: ===========================  =======  ========  ========
+    #:
+    #: **13,38 dos 14,38 vêm de o episódio acabar**, não da recompensa de −1. Mesmo com a
+    #: recompensa perfeita, um modelo sem terminação enxergaria margem 1,0 — 14× menos que
+    #: a real. É por isso que a busca troca a ação do prior em 0,73% dos lances e que
+    #: `c_puct` é inerte de 1,5 a 12: não há sinal para o PUCT amplificar.
+    #:
+    #: O `MCTS` **já sabe** usar isto, sem uma linha de mudança: ele lê `done` da dinâmica,
+    #: para a descida num nó terminal, não o expande, e zera o valor dele no backup. O que
+    #: faltava era alguém dizer `done` — a `DinamicaAprendida` devolvia zeros por não ter
+    #: quem previsse.
+    #:
+    #: Ganha a marca `+cont` na variante **sempre**, porque é desvio declarado: uma
+    #: execução com esta cabeça não é o MuZero do paper e não pode dividir a identidade
+    #: `(algo, variant, seed)` com uma que é. Ver `docs/BUSCA_DEGENERADA.md`.
+    cabeca_cont: bool = False
+    #: Peso da entropia cruzada binária da continuação. `1,0` a põe no mesmo patamar da
+    #: recompensa, que é onde ela pertence: as duas são a âncora do modelo no mundo.
+    coef_cont: float = 1.0
+    #: **A cabeça sozinha não conserta nada, e é por isto.** A coleta amostra da política
+    #: de visitas **já mascarada** — `VecSnake.action_mask()` barra a ação que mata no
+    #: passo seguinte, e isso é contrato de ambiente, vale para todos os agentes. Então a
+    #: fita que treina `g` tem **0,063%** de transições letais, e todas elas são beco sem
+    #: saída (o caso em que as três matam e a máscara libera as três). Fora do beco, a
+    #: cobertura é **zero**. Enquanto isso a árvore, que não tem máscara abaixo da raiz,
+    #: consulta `g` sobre um espaço em que **11,57%** dos pares `(estado, ação)` são
+    #: letais. A entropia cruzada binária sobre 0,063% de positivos colapsa em "sempre
+    #: continua", que é exatamente onde estamos.
+    #:
+    #: A supervisão que falta já existe e é de graça: **a própria máscara**. Em cada
+    #: estado visitado o ambiente já disse quais das três ações matam — o agente recebe
+    #: esse vetor a cada passo e ele já está no buffer (`_buf_mask`). Treinar a cabeça
+    #: contra ele, para as três ações a partir do estado da raiz, leva a cobertura de
+    #: 0,063% para os mesmos 11,57% que a árvore pergunta. Não é simulação contrafactual
+    #: nem espiada no futuro: é ensinar ao modelo o que o agente já sabe.
+    #:
+    #: Custa três aplicações de `g` por amostra, contra as `unroll` que o desenrolar já
+    #: faz — ~60% mais chamadas de dinâmica por passo de gradiente com `unroll = 5`.
+    #:
+    #: Fica em campo próprio, e não junto de `cabeca_cont`, porque o par
+    #: `+cont` contra `+cont` com máscara **é a medição**: se a cabeça sozinha for inerte e
+    #: a com máscara funcionar, o que faltava era cobertura, não capacidade.
+    #:
+    #: Um ruído de rótulo conhecido: no beco sem saída a máscara libera as três ações, e
+    #: aí ela ensina "continua" onde o certo é "acabou". São 0,06% dos estados, e a
+    #: supervisão de `done` de verdade cobre justamente esses.
+    cont_da_mascara: bool = True
+
+    #: Onde a probabilidade de fim vira decisão binária na árvore. `0,5` é o natural; o
+    #: campo existe porque errar para o lado de **achar que morreu** é barato (a busca
+    #: descarta um ramo) e errar para o outro é o que se está consertando.
+    limiar_cont: float = 0.5
+
+    #: **A peça que faltava do Apêndice H.** Período, em iterações, da cópia `θ → θ⁻`.
+    #: `0` desliga e mantém o comportamento histórico: o bootstrap do alvo de valor é o
+    #: `ν` da **busca**, gravado no instante da coleta.
+    #:
+    #: O paper é literal sobre o que entra no lugar dele: *"a target network `v⁻ = f_θ⁻(s⁰)`,
+    #: based on recent parameters `θ⁻`, is used to provide a fresher, stable n-step
+    #: bootstrapped target for the value function"*, com
+    #: `z_t = u_{t+1} + γu_{t+2} + … + γⁿ⁻¹u_{t+n} + γⁿ v⁻_{t+n}`.
+    #:
+    #: As duas palavras do paper — *fresher* e *stable* — dizem por que isto não é um
+    #: detalhe aqui. O `ν` da busca envelhece **duas** vezes: ele foi produzido por uma
+    #: rede de até `memory_size / (num_envs · rollout)` iterações atrás (49, no padrão) e
+    #: por uma busca que percorreu uma `g` daquela época. Com 2,0 amostras de gradiente por
+    #: estado — o reúso do Apêndice H, que este repositório já pratica —, cada amostra é
+    #: treinada vinte vezes contra esse alvo velho. O `θ⁻` corta a primeira metade do
+    #: envelhecimento sem custar busca: são `T` passagens de `h`+`f` por iteração, contra
+    #: as `num_simulations · T` que o Reanalyse do alvo de política custa.
+    #:
+    #: **O que ele não faz.** Não é rede alvo do estilo DQN sobre o próprio alvo de
+    #: treino: aqui ela entra só no **bootstrap** do retorno de n passos, exatamente onde
+    #: o paper a põe. E ela usa a observação real, então só `h` e `f` têm cópia — `g` não
+    #: participa do bootstrap.
+    #:
+    #: Ao retomar de um checkpoint a cópia é refeita a partir dos pesos atuais, e não
+    #: restaurada: `θ⁻` é por definição "parâmetros recentes", e ressincronizar uma vez
+    #: numa retomada é uma perturbação limitada — guardar mais um par de redes no `.npz`
+    #: para evitá-la não se paga.
+    rede_alvo: int = 0
+
     # ------------------------------------------------------------------------------
     # Apêndice F — a cabeça categórica e a transformação de escala. Ver §2.33.
     # ------------------------------------------------------------------------------
@@ -284,11 +437,14 @@ class MuZero(AgentBase):
 
     def __init__(self, cfg: MuZeroConfig = None, variant=None):
         cfg = cfg or MuZeroConfig()
-        super().__init__(cfg, variant=variant or f"unroll{cfg.unroll}")
+        # `+cont` é desvio do paper e aparece no nome. Ver `MuZeroConfig.cabeca_cont`.
+        padrao = f"unroll{cfg.unroll}" + ("+cont" if cfg.cabeca_cont else "")
+        super().__init__(cfg, variant=variant or padrao)
         keras.utils.set_random_seed(cfg.seed)
 
         self.h = build_representacao(cfg.board_size, cfg.net)
-        self.g = build_dinamica(cfg.board_size, cfg.net, n_suporte=cfg.n_suporte)
+        self.g = build_dinamica(cfg.board_size, cfg.net, n_suporte=cfg.n_suporte,
+                                cabeca_cont=cfg.cabeca_cont)
         self.f = build_predicao(cfg.board_size, cfg.net, n_suporte=cfg.n_suporte)
         # os átomos vivem na escala **transformada**, e são constantes do grafo
         if cfg.n_suporte > 0:
@@ -302,6 +458,14 @@ class MuZero(AgentBase):
 
         self.optimizer = keras.optimizers.Adam(cfg.lr, clipnorm=cfg.max_grad_norm)
         self.optimizer.build(self._variaveis())
+
+        #: `θ⁻` do Apêndice H: só `h` e `f`, porque o bootstrap lê a observação real.
+        self.h_alvo = self.f_alvo = None
+        if cfg.rede_alvo > 0:
+            self.h_alvo = build_representacao(cfg.board_size, cfg.net)
+            self.f_alvo = build_predicao(cfg.board_size, cfg.net,
+                                         n_suporte=cfg.n_suporte)
+            self._sincroniza_alvo()
 
         self.env = VecSnake(cfg.num_envs, cfg.board_size,
                             rng=np.random.default_rng(cfg.seed))
@@ -325,6 +489,8 @@ class MuZero(AgentBase):
         self._buf_pi = np.zeros((M, K + 1, N_ACTIONS), dtype=np.float32)
         self._buf_z = np.zeros((M, K + 1), dtype=np.float32)
         self._buf_r = np.zeros((M, K), dtype=np.float32)
+        #: 1 = o episódio continua depois desta transição. Alvo da cabeça `cont`.
+        self._buf_cont = np.ones((M, K), dtype=np.float32)
         #: Quais passos do desenrolar são reais. Ver a nota em `collect`.
         self._buf_vivo = np.zeros((M, K + 1), dtype=np.float32)
         #: `|ν − z|` do Apêndice G, gravado na coleta e nunca mais tocado.
@@ -339,6 +505,8 @@ class MuZero(AgentBase):
         self.optimizer = keras.optimizers.Adam(self.cfg.lr,
                                                clipnorm=self.cfg.max_grad_norm)
         self.optimizer.build(self._variaveis())
+        # `θ⁻` não viaja no checkpoint — é reconstruído dos pesos atuais. Ver `rede_alvo`.
+        self._sincroniza_alvo()
 
     # -------------------------------------------------------- modelo -> busca
     @property
@@ -460,8 +628,15 @@ class MuZero(AgentBase):
 
     @tf.function(reduce_retracing=True)
     def _dinamica_tf(self, s, planos):
-        novo, r = self.g([s, planos], training=False)
-        return novo, self._recompensa_real(self._do_suporte(r))
+        saida = self.g([s, planos], training=False)
+        novo, r = saida[0], saida[1]
+        # `cont` é probabilidade de **continuar**; a árvore quer `done`. Sem a cabeça,
+        # zeros — que é o MuZero do paper: episódio nenhum termina dentro da árvore.
+        if self.cfg.cabeca_cont:
+            fim = 1.0 - tf.sigmoid(tf.reshape(saida[2], [-1]))
+        else:
+            fim = tf.zeros(tf.shape(novo)[0], dtype=tf.float32)
+        return novo, self._recompensa_real(self._do_suporte(r)), fim
 
     def _planos_de_acao(self, acoes, n):
         b = self.cfg.board_size
@@ -470,11 +645,18 @@ class MuZero(AgentBase):
         return planos
 
     def _passo_dinamica(self, estados, acoes):
-        """A interface que `DinamicaAprendida` consome."""
+        """A interface que `DinamicaAprendida` consome: `(estado', recompensa, terminal)`.
+
+        `terminal` é booleano e não probabilidade porque é assim que o `MCTS` o usa — ele
+        para a descida e zera o backup, decisões binárias. `limiar_cont` é onde a
+        probabilidade vira decisão; sem a cabeça, é sempre `False`.
+        """
         planos = self._planos_de_acao(acoes, len(acoes))
-        novo, r = self._dinamica_tf(tf.convert_to_tensor(estados),
-                                    tf.convert_to_tensor(planos))
-        return novo.numpy(), r.numpy()
+        novo, r, fim = self._dinamica_tf(tf.convert_to_tensor(estados),
+                                         tf.convert_to_tensor(planos))
+        terminal = (fim.numpy() > self.cfg.limiar_cont) if self.cfg.cabeca_cont \
+            else np.zeros(len(acoes), dtype=bool)
+        return novo.numpy(), r.numpy(), terminal
 
     def _avaliar_oculto(self, estados, mask):
         """Priors e valores a partir de estados ocultos — o que o MCTS chama."""
@@ -486,6 +668,19 @@ class MuZero(AgentBase):
             p = np.where(m, p, 0.0)
             p /= np.maximum(p.sum(1, keepdims=True), 1e-12)
         return p, v.numpy()
+
+    def _sincroniza_alvo(self):
+        """`θ⁻ ← θ`. Chamado na construção, na retomada e a cada `rede_alvo` iterações."""
+        if self.h_alvo is None:
+            return
+        self.h_alvo.set_weights(self.h.get_weights())
+        self.f_alvo.set_weights(self.f.get_weights())
+
+    @tf.function(reduce_retracing=True)
+    def _valor_do_alvo(self, obs):
+        """`v⁻ = f_θ⁻(h_θ⁻(o))`, na escala real — a que o retorno de n passos soma."""
+        _logits, valor = self.f_alvo(self.h_alvo(obs, training=False), training=False)
+        return self._valor_real(self._do_suporte(valor))
 
     def politica(self):
         """Política pura de `h`+`f`, sem busca — a curva oficial do contrato."""
@@ -611,13 +806,27 @@ class MuZero(AgentBase):
         # `bootstrap_fim_janela` acrescenta uma linha `T`: o valor da REDE no estado em que
         # a coleta parou. Menos preciso que o resto do vetor, que é valor de busca — e
         # ainda assim melhor que tratar o fim da janela como fim de episódio.
+        # `rede_alvo` troca a **fonte** desse bootstrap, e é o Apêndice H: em vez do `ν`
+        # que a busca achou na raiz no instante da coleta, o valor que `θ⁻` dá para a
+        # mesma observação. Ver `MuZeroConfig.rede_alvo`. O resto da conta — quantos
+        # passos, onde ela para, o desconto — não muda.
+        v_fonte = v_b
+        if self.h_alvo is not None:
+            v_fonte = np.stack(
+                [self._valor_do_alvo(tf.convert_to_tensor(obs_b[t])).numpy()
+                 for t in range(T)]).astype(np.float32)
+
         if cfg.bootstrap_fim_janela:
-            _, _, v_fim = self._repr_predicao(tf.convert_to_tensor(self.obs),
-                                              tf.convert_to_tensor(self.mask))
-            v_boot = np.concatenate([v_b, v_fim.numpy().astype(np.float32)[None]], axis=0)
+            if self.h_alvo is not None:
+                v_fim = self._valor_do_alvo(tf.convert_to_tensor(self.obs))
+            else:
+                _, _, v_fim = self._repr_predicao(tf.convert_to_tensor(self.obs),
+                                                  tf.convert_to_tensor(self.mask))
+            v_boot = np.concatenate([v_fonte, v_fim.numpy().astype(np.float32)[None]],
+                                    axis=0)
             limite = T                  # o passo T-1 passa a ter para onde olhar
         else:
-            v_boot = v_b
+            v_boot = v_fonte
             limite = T - 1              # o padrão do §2.5: um passo sem bootstrap, e só ele
 
         z = np.zeros((T, N), np.float32)
@@ -674,9 +883,13 @@ class MuZero(AgentBase):
             np.stack([_janela(z, k) for k in range(K + 1)], axis=-1).reshape(-1, K + 1),
             np.stack([_janela(rew_b, k) for k in range(K)], axis=-1).reshape(-1, K),
             vivo_k.reshape(-1, K + 1),
+            # continuação: 1 quando a transição `t+k` **não** encerrou o episódio. Mesma
+            # janela e mesma máscara da recompensa — o passo em que a cobra morre é real
+            # (ela estava viva entrando nele) e é justamente o que a cabeça precisa ver.
+            np.stack([1.0 - _janela(done_b, k) for k in range(K)], axis=-1).reshape(-1, K),
             # `|ν − z|`: o quanto a busca e o jogo discordaram naquele estado. Não é o
             # erro da rede — é o erro do alvo, e por isso não muda depois.
-            np.abs(v_b - z).reshape(-1),
+            prio=np.abs(v_b - z).reshape(-1),
         )
 
         self.global_step += T * N
@@ -690,7 +903,7 @@ class MuZero(AgentBase):
             "memoria": self._cheio,
         }
 
-    def _guardar(self, obs, mask, act, pi, z, r, vivo, prio=None):
+    def _guardar(self, obs, mask, act, pi, z, r, vivo, cont=None, prio=None):
         k = len(obs)
         idx = (self._pos + np.arange(k)) % self.cfg.memory_size
         self._buf_obs[idx] = obs
@@ -700,6 +913,7 @@ class MuZero(AgentBase):
         self._buf_z[idx] = z
         self._buf_r[idx] = r
         self._buf_vivo[idx] = vivo
+        self._buf_cont[idx] = 1.0 if cont is None else cont
         self._buf_prio[idx] = 0.0 if prio is None else prio
         self._pos = int((self._pos + k) % self.cfg.memory_size)
         self._cheio = min(self._cheio + k, self.cfg.memory_size)
@@ -712,10 +926,12 @@ class MuZero(AgentBase):
         return tf.reduce_sum(x * m) / tf.maximum(tf.reduce_sum(m), 1.0)
 
     @tf.function(reduce_retracing=True)
-    def _passo(self, obs, mask, act, pi_alvo, z, r_alvo, vivo, w, coef_v, coef_r):
+    def _passo(self, obs, mask, act, pi_alvo, z, r_alvo, vivo, cont_alvo, w,
+               coef_v, coef_r, coef_c):
         K = tf.shape(act)[1]
         with tf.GradientTape() as tape:
             s = self.h(obs, training=True)
+            s_raiz = s
             logits, valor = self.f(s, training=True)
             logits = tf.where(mask, logits, tf.fill(tf.shape(logits), MASK_NEG))
             logp = tf.nn.log_softmax(logits)
@@ -739,13 +955,15 @@ class MuZero(AgentBase):
                 self._perda_escalar(valor, alvo_v[:, 0]), w)
             perda_pi_k = tf.constant(0.0)
             perda_r = tf.constant(0.0)
+            perda_c = tf.constant(0.0)
             peso = (1.0 / self.cfg.unroll) if self.cfg.normaliza_unroll else 1.0
 
             for k in range(self.cfg.unroll):
                 planos = tf.one_hot(act[:, k], N_ACTIONS)[:, None, None, :]
                 planos = tf.tile(planos, [1, self.cfg.board_size,
                                           self.cfg.board_size, 1])
-                s, rec = self.g([s, planos], training=True)
+                saida_g = self.g([s, planos], training=True)
+                s, rec = saida_g[0], saida_g[1]
                 # escala de gradiente de 1/2: sem ela o gradiente que chega em `h` cresce
                 # com o número de passos do desenrolar
                 s = s * 0.5 + tf.stop_gradient(s) * 0.5
@@ -765,15 +983,39 @@ class MuZero(AgentBase):
                 # recompensa de outra partida é pior que não treinar
                 perda_r += peso * self._media_mascarada(
                     self._perda_escalar(rec, alvo_r[:, k]), vivo[:, k] * w)
+                # a segunda âncora, quando ela existe: "este passo encerrou o episódio?".
+                # Mesma máscara da recompensa — `vivo[:, k]` é estar vivo ENTRANDO no
+                # passo, então a transição que mata entra na conta, que é o ponto.
+                if self.cfg.cabeca_cont:
+                    perda_c += peso * self._media_mascarada(
+                        tf.nn.sigmoid_cross_entropy_with_logits(
+                            labels=cont_alvo[:, k],
+                            logits=tf.reshape(saida_g[2], [-1])),
+                        vivo[:, k] * w)
+
+            # a cobertura que a fita não tem: as três ações a partir da raiz, contra a
+            # máscara que o ambiente já entregou. Ver `MuZeroConfig.cont_da_mascara`.
+            if self.cfg.cabeca_cont and self.cfg.cont_da_mascara:
+                alvo_m = tf.cast(mask, tf.float32)
+                for a in range(N_ACTIONS):
+                    planos_a = tf.one_hot(
+                        tf.fill([tf.shape(obs)[0]], a), N_ACTIONS)[:, None, None, :]
+                    planos_a = tf.tile(planos_a, [1, self.cfg.board_size,
+                                                  self.cfg.board_size, 1])
+                    saida_m = self.g([s_raiz, planos_a], training=True)
+                    perda_c += self._media_mascarada(
+                        tf.nn.sigmoid_cross_entropy_with_logits(
+                            labels=alvo_m[:, a],
+                            logits=tf.reshape(saida_m[2], [-1])), w)
 
             perda_pi = perda_pi_0 + perda_pi_k
-            perda = perda_pi + coef_v * perda_v + coef_r * perda_r
+            perda = perda_pi + coef_v * perda_v + coef_r * perda_r + coef_c * perda_c
 
         variaveis = (self.h.trainable_variables + self.g.trainable_variables
                      + self.f.trainable_variables)
         grads = tape.gradient(perda, variaveis)
         self.optimizer.apply_gradients(zip(grads, variaveis))
-        return perda_pi, perda_v, perda_r, perda_pi_0
+        return perda_pi, perda_v, perda_r, perda_pi_0, perda_c
 
     def _busca_reanalise(self):
         """A árvore do Reanalyse. É a **mesma** da coleta salvo se `reanalise_sims` pedir
@@ -860,7 +1102,7 @@ class MuZero(AgentBase):
             # linha. É o que faz a taxa de refresco compor em vez de se perder.
             if n_reanalise > 0:
                 refeitos += self._reanalisar(i[:n_reanalise])
-            p, v, r, p0 = self._passo(
+            p, v, r, p0, c = self._passo(
                 tf.convert_to_tensor(self._buf_obs[i]),
                 tf.convert_to_tensor(self._buf_mask[i]),
                 tf.convert_to_tensor(self._buf_act[i]),
@@ -868,15 +1110,20 @@ class MuZero(AgentBase):
                 tf.convert_to_tensor(self._buf_z[i]),
                 tf.convert_to_tensor(self._buf_r[i]),
                 tf.convert_to_tensor(self._buf_vivo[i]),
+                tf.convert_to_tensor(self._buf_cont[i]),
                 tf.convert_to_tensor(w),
-                cfg.coef_valor, cfg.coef_recompensa,
+                cfg.coef_valor, cfg.coef_recompensa, cfg.coef_cont,
             )
-            saidas.append((float(p), float(v), float(r), float(p0)))
-        p, v, r, p0 = (float(np.mean(x)) for x in zip(*saidas))
+            saidas.append((float(p), float(v), float(r), float(p0), float(c)))
+        p, v, r, p0, c = (float(np.mean(x)) for x in zip(*saidas))
         return {"perda_pi": p, "perda_v": v, "perda_r": r, "lr": float(lr),
                 # `perda_pi_0` é a que corresponde ao que a curva oficial mede;
                 # `frac_pi_0` diz quanto dela sobrou dentro da soma
                 "perda_pi_0": p0, "frac_pi_0": p0 / max(p, 1e-9),
+                # a entropia cruzada da continuação. Fica no registro **sempre**, zero
+                # quando a cabeça está desligada: é a coluna que separa "a cabeça não
+                # aprendeu" de "a cabeça nem existia" ao ler uma curva meses depois.
+                "perda_cont": c,
                 # buscas gastas refazendo alvo — o custo do Reanalyse, contra as
                 # `num_envs × rollout` da coleta, que é a régua para lê-lo
                 "reanalises": refeitos,
@@ -887,22 +1134,58 @@ class MuZero(AgentBase):
         treino = self._aprender()
         if treino:
             stats.update(treino)
+        # `AgentBase.train` incrementa `self.iteration` **depois** deste retorno, então
+        # o contador visto aqui é o da iteração que acabou de rodar, base 0.
+        self._desde_alvo = getattr(self, "_desde_alvo", 0) + 1
+        if self.h_alvo is not None and self._desde_alvo >= self.cfg.rede_alvo:
+            self._sincroniza_alvo()
+            self._desde_alvo = 0
         return stats
 
     # ---------------------------------------------------------------- checkpoint
+    def modelos_extra(self):
+        """As três redes, para que a pasta da execução **contenha a busca**.
+
+        Este é o mesmo defeito do §1.4 da revisão, que lá custou um DreamerV3 cujo
+        `.keras` era um ator sem modelo do mundo — e que aqui ficou sem conserto por três
+        execuções. `AgentBase.copiar_modelos` leva para `runs/.../modelos/` o
+        `<algo>_<tag>.keras` e o `.npz` ao lado dele, e nada mais. O `.keras` do MuZero é
+        `self.model`, que é `h`+`f` **compostos** (ver `_modelo_politica`): serve para a
+        política pura, que é a curva oficial, e não serve para a busca, porque a árvore
+        percorre `g`.
+
+        A consequência é que a coluna **com busca** das três execuções gravadas é
+        impossível de medir depois do treino: `g` só existia em `cfg.ckpt_dir`, que no
+        Colab, no Kaggle e no Databricks morre com a sessão. `runs/muzero/*/seed0` tem
+        `busca: null` por isso, e não por ninguém ter esquecido de rodar
+        `tools/coluna_busca.py`.
+
+        Com as três aqui, `salvar()` grava os pesos num `<tag>.npz` que viaja junto do
+        `.keras` e `retomar()` reconstrói a busca inteira a partir da pasta da execução.
+        """
+        return {"h": self.h, "g": self.g, "f": self.f}
+
     def salvar(self, tag="last"):
         for nome, rede in (("h", self.h), ("g", self.g), ("f", self.f)):
             rede.save(os.path.join(self.cfg.ckpt_dir,
                                    f"{self.algo}_{tag}_{nome}.keras"))
         super().salvar(tag)
 
-    def retomar(self, tag="last"):
+    def retomar(self, tag="last", verbose=True):
+        """Retoma dos três `.keras` quando eles existem; do `.npz` quando não.
+
+        Os dois caminhos importam e são diferentes. Os `.keras` completos são a retomada
+        **na mesma máquina**, e trazem a arquitetura junto. O `.npz` é a retomada a partir
+        da pasta de uma execução que acabou noutro lugar — só os pesos, encaixados nas
+        redes que o `__init__` já construiu a partir do config. É esse segundo caminho que
+        o `tools/coluna_busca.py` usa, e não tê-lo era o que tornava a coluna com busca
+        impossível de medir fora da sessão de treino.
+        """
         caminhos = {n: os.path.join(self.cfg.ckpt_dir, f"{self.algo}_{tag}_{n}.keras")
                     for n in ("h", "g", "f")}
-        if not all(os.path.exists(c) for c in caminhos.values()):
-            return False
-        self.h = keras.models.load_model(caminhos["h"])
-        self.g = keras.models.load_model(caminhos["g"])
-        self.f = keras.models.load_model(caminhos["f"])
-        self._mp = None
-        return super().retomar(tag)
+        if all(os.path.exists(c) for c in caminhos.values()):
+            self.h = keras.models.load_model(caminhos["h"])
+            self.g = keras.models.load_model(caminhos["g"])
+            self.f = keras.models.load_model(caminhos["f"])
+            self._mp = None
+        return super().retomar(tag, verbose=verbose)

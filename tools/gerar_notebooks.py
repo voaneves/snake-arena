@@ -47,6 +47,7 @@ NUCLEO = [
     "snakeai/export.py",
     "snakeai/plot.py",
     "snakeai/nets/resnet.py",
+    "snakeai/nets/nfnet.py",
     "snakeai/nets/classic.py",
     "snakeai/nets/heads.py",
     "snakeai/nets/registry.py",
@@ -470,11 +471,82 @@ BRACOS_MUZERO = [
     "unroll10",
     # o que a literatura sugere quando o resultado oscila
     "sims32",
+    # as duas colunas publicadas, inteiras, e a atribuição peça a peça
+    "apendice_h", "apendice_g",
+    "h_sem_rede_alvo", "h_sem_reanalise", "h_sem_per", "h_sem_n5", "h_sem_normaliza",
+    # o Apêndice F por cima do H — a cabeça que consegue representar "morri"
+    "apendice_h_f", "hf_symlog", "hf_121",
+    # fora do paper: a cabeça de terminação, e a cobertura que a faz funcionar
+    "cont", "cont_sem_mascara", "apendice_h_cont", "apendice_h_cont_temp",
+    "apendice_h_f_cont",
     # controle e soma
     "controle", "tudo",
 ]
 
-BRACO_PADRAO_MUZERO = "normaliza_unroll"
+#: `apendice_h_cont_temp` é o braço a rodar, e a escolha sai da autópsia do
+#: `apendice_h_cont`, que **rodou e colapsou** — 6,39 contra os 69,73 do `apendice_h`.
+#:
+#: O colapso não desmente a cabeça de terminação; ela fez exatamente o que prometia.
+#: Medido no checkpoint de 5 M:
+#:
+#: ===============================  ==================  ==================
+#:                                   `apendice_h`        `apendice_h_cont`
+#: ===============================  ==================  ==================
+#: P(fim | ação letal)               —                   **0,9998**
+#: P(fim | ação segura)              —                   0,0002
+#: ordena letal abaixo de segura     25,1%               **100%**
+#: corr(Q imaginado, Q real)         **0,084**           **0,964**
+#: margem vista / margem real        0,11 / 14,38        5,20 / 6,32
+#: ganho da busca sobre o prior      −5,2                **+6,9**
+#: ===============================  ==================  ==================
+#:
+#: A correlação do Q da árvore com o Q verdadeiro subiu **11×**, e a busca virou operador
+#: de melhoria de política pela primeira vez neste algoritmo — positiva em todos os pontos
+#: medidos, contra negativa em todos os do `apendice_h`.
+#:
+#: **O que quebrou foi o objetivo, não o instrumento.** As causas de fim das duas execuções
+#: são espelhadas: `apendice_h` morre 99,4% por colisão e 0,4% por fome; `apendice_h_cont`
+#: morre **0,6% por colisão e 99,4% por fome**. A cabeça resolveu colisão por completo — e
+#: a máscara, que é o que a supervisiona, só conhece colisão. Sobrou uma árvore que é um
+#: desviador de colisão perfeito e cega para inanição, e a política ótima disso é **andar
+#: em círculo**. Aos 500 mil passos as duas execuções estão empatadas em ~1 ponto com ~96%
+#: de fome; o `apendice_h` sai disso em 1 M (18,20 e 11% de fome) e o `apendice_h_cont`
+#: fica em 100% de fome e nunca sai.
+#:
+#: É colapso de exploração, e o contrapeso está no paper. `temp_passos = 30` com episódios
+#: de ~480 lances deixa **94% de cada episódio em τ = 0,25** desde a primeira iteração — o
+#: agendamento de jogo de tabuleiro. O Apêndice D descreve outro para Atari: amostrar das
+#: contagens de visita **o episódio inteiro**, com τ em degraus por fração do treino
+#: (1,0 na primeira metade, 0,5 no terceiro quarto, 0,25 no último). `temp_esquema =
+#: "treino"` é isso, é uma variável só a partir da execução que falhou, e não custa nada.
+#:
+#: Se ele também não sair do círculo, o problema é a recompensa esparsa e não a
+#: temperatura — e aí o próximo é `apendice_h_f_cont`, para dar ao valor a resolução de
+#: preferir comer mais cedo.
+BRACO_PADRAO_MUZERO = "apendice_h_cont_temp"
+
+#: `apendice_h_cont` foi escolhido por uma decomposição, e ela continua valendo — é o
+#: braço que isolou a terminação. A margem real entre uma ação letal e uma segura é 14,38, e ela se reparte assim:
+#:
+#: =========================================  ========
+#: o que o Q da árvore enxergaria              margem
+#: =========================================  ========
+#: hoje (sem terminação, cabeça escalar)       **0,03**
+#: só recompensa perfeita, sem terminação      1,00
+#: só terminação, com a cabeça de hoje         **13,37**
+#: as duas                                     14,34
+#: =========================================  ========
+#:
+#: **A terminação vale 93% do buraco e a cabeça categórica vale 7%** — e a terminação já
+#: entrega os 13,37 *com a cabeça de recompensa ruim que existe hoje*. Então o primeiro
+#: braço é o `apendice_h` mais `cabeca_cont`, e nada mais: **uma variável** a partir da
+#: execução que já está gravada com 69,73. O Apêndice F (`apendice_h_f`) espera, e o
+#: `apendice_h_f_cont` é a soma, para depois.
+#: `apendice_h_f` existe por causa da autópsia do `apendice_h`.
+#: Aquele braço **consertou a destilação** (49,26 → 69,73, oscilação zerada, `perda_pi` de
+#: 3,09 para 0,56) e **não conseguiu ligar a busca**: com busca 68,09 contra 69,73 sem. A
+#: causa medida não é o orçamento de busca nem o `c_puct` — é a cabeça escalar não
+#: conseguir representar a morte. Ver o docstring de `snakeai/agents/muzero.py`.
 
 _PRE_CFG_MUZERO = """BRACOS = {
     # ------------------------------------------------- a hipotese principal (§2.31)
@@ -561,6 +633,189 @@ _PRE_CFG_MUZERO = """BRACOS = {
     # que o paper faz nos jogos de tabuleiro; em Atari ele prioriza. Ver §2.35.
     "priorizado":           {"per": 1.0},
 
+    # ================================================================================
+    # AS DUAS COLUNAS PUBLICADAS, INTEIRAS
+    # ================================================================================
+    # O paper descreve DUAS configuracoes e elas nao se misturam:
+    #
+    #                              MuZero (Ap. G)      MuZero Reanalyse (Ap. H)
+    #   amostras/estado            0,1                 2,0
+    #   peso do alvo de valor      1,0                 0,25
+    #   bootstrap                  n = 10              n = 5
+    #   replay priorizado          alpha = beta = 1    idem
+    #   busca refeita no alvo      nao                 80% das atualizacoes
+    #   rede alvo para o valor     nao                 sim
+    #
+    # E o `07_muzero` de hoje pega UMA COLUNA DE CADA: `epochs_por_iter=8` com
+    # `batch_size=256` da exatamente as 2,0 amostras por estado do Reanalyse e
+    # `coef_valor=0,25` e o numero dele -- enquanto `n_step=10`, `per=0`, `reanalise=0` e
+    # a ausencia de rede alvo sao a coluna do MuZero puro. O Apendice H e explicito em
+    # que os numeros andam juntos: o reuso subiu de 0,1 para 2,0 E "several other
+    # hyperparameters were adjusted -- primarily to increase sample reuse and avoid
+    # overfitting of the value function".
+    #
+    # Reuso alto sem alvo fresco e a metade cara do Reanalyse sem a metade que a
+    # justifica: cada amostra e treinada 20x mais que no MuZero puro, contra um alvo de
+    # visitas produzido por uma rede `g` de dezenas de iteracoes atras. A leitura de
+    # §2.31 -- "o professor esta bom e o aluno esta piorando de destila-lo" -- e o que
+    # esse regime produz.
+    #
+    # `normaliza_unroll` entra nas DUAS: o "we scale the loss of each head by 1/K" esta
+    # no Apendice G, que descreve o treino das duas variantes, e o H so lista os deltas.
+    "apendice_h": {"normaliza_unroll": True, "n_step": 5, "per": 1.0,
+                   "reanalise": 0.80, "rede_alvo": 25},
+
+    # A outra saida, e ela e barata: sair do regime de reuso em vez de sustenta-lo.
+    # `epochs_por_iter=1` da 0,125 amostras por estado, o 0,1 do MuZero puro, e ai o alvo
+    # velho deixa de ser problema porque cada amostra e vista uma vez. Custa orcamento de
+    # gradiente (§2.1) -- e a previsao pre-registrada e que ele perde para o `apendice_h`,
+    # porque 4.900 atualizacoes ja foram medidas como pouco neste ambiente.
+    "apendice_g": {"normaliza_unroll": True, "per": 1.0, "coef_valor": 1.0,
+                   "epochs_por_iter": 1},
+
+    # ------------------------------------------- atribuicao: uma peca fora de cada vez
+    # O `apendice_h` muda cinco coisas ao mesmo tempo, entao sozinho ele nao atribui
+    # nada. Cada braco abaixo e o `apendice_h` MENOS uma peca, e a diferenca entre ele e
+    # o `apendice_h` na MESMA SEMENTE e o que aquela peca vale. E a mesma estrutura do
+    # `93_alphazero_ablacoes`.
+    #
+    # `rede_alvo=25` sao 200 passos de gradiente entre copias, ~0,5% do treino. O paper
+    # NAO da o periodo para o MuZero Reanalyse -- e escolha nossa, e por isso ela tem
+    # braco proprio.
+    "h_sem_rede_alvo": {"normaliza_unroll": True, "n_step": 5, "per": 1.0,
+                        "reanalise": 0.80},
+    "h_sem_reanalise": {"normaliza_unroll": True, "n_step": 5, "per": 1.0,
+                        "rede_alvo": 25},
+    "h_sem_per":       {"normaliza_unroll": True, "n_step": 5,
+                        "reanalise": 0.80, "rede_alvo": 25},
+    "h_sem_n5":        {"normaliza_unroll": True, "per": 1.0,
+                        "reanalise": 0.80, "rede_alvo": 25},
+    "h_sem_normaliza": {"n_step": 5, "per": 1.0, "reanalise": 0.80, "rede_alvo": 25},
+
+    # ================================================================================
+    # APENDICE F POR CIMA DO H -- a cabeca que consegue representar "morri"
+    # ================================================================================
+    # A autopsia do `apendice_h` (`runs/muzero/unroll5_apendice_h/seed0`, com `g` salvo,
+    # entao pela primeira vez a busca deu para ser aberta) achou isto:
+    #
+    #   o Q REAL de uma acao letal e -1,00 e o de uma acao segura e 13,38: uma margem
+    #   de 14,38. O modelo ve 13,13 contra 13,24 -- margem 0,11. Compressao de 127x, e
+    #   correlacao de 0,084 entre o Q imaginado e o real.
+    #
+    # E a culpa NAO e da dinamica. Medido: `g` separa as tres acoes no latente melhor que
+    # a realidade (distancia 11,64 contra 7,58 do estado real, razao 1,53). A informacao
+    # esta la; quem nao consegue le-la sao as cabecas.
+    #
+    # O modo de falha tem nome: a cabeca escalar treinada com erro quadratico REGRIDE
+    # PARA A MEDIA de um alvo bimodal e raro. Acoes letais sao 5,7% das transicoes, entao
+    # a media condicional e 0,057*(-1) + 0,943*13,4 = 12,6 -- e o modelo preve 13,13 para
+    # a letal. Ele nao esta errando: esta acertando a media, que e o que o MSE pede.
+    # Entropia cruzada sobre um suporte discreto NAO regride para a media: ela poe massa
+    # em -1 e massa em +13 ao mesmo tempo. E o paper nunca fez regressao escalar.
+    #
+    # DIMENSIONAMENTO. O `categorico` que ja existia usa 121 atomos e symlog, o que da
+    # espacamento 0,0685 no espaco transformado e **1,02 de resolucao real perto de
+    # V = 13,4** -- mais grosso que o proprio sinal que ele precisa resolver. O paper usa
+    # 601 atomos em [-300,300] com a transformacao `h`, ou seja espacamento 0,0555. Com
+    # `teto_suporte = 60`, 249 atomos em `h` dao 0,05541: **o espacamento do paper**, e
+    # 0,42 de resolucao real onde o valor deste jogo vive.
+    #
+    # E ha um terceiro motivo, que fecha a historia da quimera: `coef_valor = 0,25` e o
+    # peso que o Apendice H da a uma cabeca de ENTROPIA CRUZADA. Aplica-lo a uma cabeca
+    # de erro quadratico -- cuja perda vive em 0,05 em vez de ~5 -- e mais uma coluna
+    # trocada. Com a cabeca categorica o 0,25 volta a significar o que significava.
+    "apendice_h_f": {"normaliza_unroll": True, "n_step": 5, "per": 1.0,
+                     "reanalise": 0.80, "rede_alvo": 25,
+                     "n_suporte": 249, "transformacao": "h"},
+
+    # atribuicao dentro do Apendice F: e a cabeca categorica ou e a transformacao?
+    # `symlog` cresce como log e `h` como raiz, entao `h` guarda mais resolucao longe de
+    # zero -- que e onde este valor vive. Com 249 atomos o symlog da 0,485 de resolucao
+    # real perto de 13,4 contra 0,420 do `h`: perto, e por isso o braco existe.
+    "hf_symlog": {"normaliza_unroll": True, "n_step": 5, "per": 1.0,
+                  "reanalise": 0.80, "rede_alvo": 25, "n_suporte": 249},
+    # e o dimensionamento importa? 121 atomos e o que o `categorico` sempre teve, e da
+    # 0,875 de resolucao real com `h`. PREVISAO PRE-REGISTRADA: fica entre o `apendice_h`
+    # e o `apendice_h_f`, mais perto do primeiro.
+    "hf_121": {"normaliza_unroll": True, "n_step": 5, "per": 1.0,
+               "reanalise": 0.80, "rede_alvo": 25,
+               "n_suporte": 121, "transformacao": "h"},
+
+    # ================================================================================
+    # FORA DO PAPER: a cabeca de terminacao. Marca `+cont` na variante, sempre.
+    # ================================================================================
+    # O MuZero nao preve terminacao -- em Atari o modelo aprende que morrer rende a
+    # recompensa terminal e segue rolando, e isso basta. Aqui nao, e a conta esta medida
+    # em `runs/muzero/unroll5_apendice_h/seed0`:
+    #
+    #   Q real de uma acao letal   -1,00   |  Q real de uma segura   13,38  -> margem 14,38
+    #   Q que o modelo imagina     13,13   |                         13,24  -> margem  0,11
+    #
+    # e 13,38 dos 14,38 vem de o EPISODIO ACABAR, nao da recompensa de -1. Mesmo com a
+    # recompensa perfeita, um modelo sem terminacao enxerga margem 1,0. O Apendice F
+    # (`apendice_h_f`) sobe de 0,11 para ~1,0; estes bracos vao atras dos 14x restantes.
+    #
+    # O `MCTS` nao muda uma linha: ele ja le `done` da dinamica, para a descida no no
+    # terminal, nao o expande e zera o valor dele no backup. Faltava quem dissesse `done`.
+    #
+    # E A CABECA SOZINHA NAO CONSERTA NADA -- o par abaixo e a medicao disso, e ja foi
+    # rodado em bancada (30 iteracoes, `resnet_tiny`):
+    #
+    #   ===========================  =================  ===================
+    #                                 `cont_sem_mascara`  `cont` (com mascara)
+    #   ===========================  =================  ===================
+    #   P(fim | acao letal)           0,0073             **0,982**
+    #   P(fim | acao segura)          0,0069             0,0066
+    #   ordena letal acima de segura  34,5%              **100%**
+    #   margem no Q da arvore         -0,11              **+1,53**
+    #   ===========================  =================  ===================
+    #
+    # A causa e cobertura, nao capacidade. A coleta amostra da politica JA MASCARADA, entao
+    # a fita tem 0,063% de transicoes letais -- e todas sao beco sem saida. A arvore, que
+    # nao tem mascara abaixo da raiz, pergunta sobre um espaco com 11,57% de pares letais.
+    # Entropia cruzada sobre 0,063% de positivos colapsa em "sempre continua".
+    #
+    # A supervisao que falta ja existe e e de graca: a PROPRIA MASCARA. O ambiente ja diz,
+    # a cada passo, quais das tres acoes matam; o agente ja recebe esse vetor e ele ja esta
+    # no buffer. Treinar a cabeca contra ele, para as tres acoes a partir da raiz, leva a
+    # cobertura aos mesmos 11,57% que a arvore consulta. Custa ~60% mais chamadas de `g`
+    # por passo de gradiente com `unroll = 5`.
+    # ---------------------------------------------------- O BRACO A RODAR AGORA
+    # `apendice_h` MAIS a terminacao, e nada mais: UMA variavel a partir da execucao que
+    # ja esta gravada com 69,73. A decomposicao da margem diz por que e esta e nao a
+    # cabeca categorica -- terminacao vale 13,37 dos 14,38, e ela entrega isso ate com a
+    # cabeca de recompensa ruim que existe hoje. Ver `BRACO_PADRAO_MUZERO`.
+    "apendice_h_cont":   {"normaliza_unroll": True, "n_step": 5, "per": 1.0,
+                          "reanalise": 0.80, "rede_alvo": 25, "cabeca_cont": True},
+
+    # ---------------------------------------------------- O BRACO A RODAR AGORA
+    # `apendice_h_cont` MAIS o agendamento de temperatura de Atari (Apendice D). Uma
+    # variavel a partir da execucao que colapsou. A cabeca de terminacao funcionou -- a
+    # correlacao do Q da arvore com o real subiu de 0,084 para 0,964 e a busca virou
+    # positiva -- mas ela resolveu colisao por completo e a arvore virou um circulador:
+    # 0,6% de mortes por colisao contra 99,4% por fome, o espelho exato do `apendice_h`.
+    #
+    # `temp_passos=30` com episodios de ~480 lances deixa 94% do episodio em tau=0,25
+    # desde a primeira iteracao. O Apendice D manda outra coisa em Atari: amostrar o
+    # episodio INTEIRO, com tau em degraus por fracao do treino. E o contrapeso que falta,
+    # e ele nao custa nada.
+    "apendice_h_cont_temp": {"normaliza_unroll": True, "n_step": 5, "per": 1.0,
+                             "reanalise": 0.80, "rede_alvo": 25, "cabeca_cont": True,
+                             "temp_esquema": "treino"},
+
+    "cont":              {"cabeca_cont": True},
+    # o controle que atribui: a cabeca existe, a cobertura nao. PREVISAO PRE-REGISTRADA:
+    # inerte, indistinguivel do `controle`.
+    "cont_sem_mascara":  {"cabeca_cont": True, "cont_da_mascara": False},
+
+    # e a soma: a coluna do Apendice H, a cabeca categorica do F, e a terminacao.
+    # E O BRACO QUE PODE FAZER A BUSCA VALER ALGUMA COISA neste dominio -- e o unico
+    # que nao e o MuZero do paper, o que fica dito no nome.
+    "apendice_h_f_cont": {"normaliza_unroll": True, "n_step": 5, "per": 1.0,
+                          "reanalise": 0.80, "rede_alvo": 25,
+                          "n_suporte": 249, "transformacao": "h",
+                          "cabeca_cont": True},
+
     # ---------------------------------------------------------- controle e soma
     # reproduz `muzero/unroll5/seed0` (final 49,26 / melhor 66,05) sob o codigo e a
     # assinatura atuais. So vale rodar se a assinatura do pacote tiver mudado.
@@ -600,6 +855,8 @@ Nada é gravado em `runs/` nem nos checkpoints; o agente do ensaio é descartado
 | `mist` (`ganho_da_mistura`) | acima de 1 | abaixo de 1 o mapeamento híbrido está custando em vez de render |
 | `div` (divergência) | sobe devagar, sem explodir | acima de ~10 as cabeças estão irreconciliáveis e o tronco compartilhado está sendo rasgado |
 | `H(mu)` | acima de 0,15 | perto de zero o espaço de comportamento degenerou num ponto |
+| `nov` (`novidade_media`) | entre ~0,6 e ~0,9, **caindo** | só existe com `betas`. Colada em 1,0 é bônus de sobrevivência disfarçado — o piso medido no ambiente é ~0,68, e o que entra na recompensa é a versão *centrada* (`nan` = eixo desligado) |
+| `disc` (`mab_discordancia`) | qualquer valor, **lido junto de `pior`/`mist`** | só existe com `n_bandits > 1`. Zero quer dizer que os membros querem o mesmo braço — o que é **certo** quando um braço é claramente melhor, e é sintoma só quando os braços estão empatados (é aí que um bandit único trava sobre ruído). `nan` = bandit único |
 
 **O que este ensaio não certifica.** Ele mede meia hora de treino em três minutos, então
 pega configuração errada, membro nascendo morta e freio disparando cedo. Ele **não** prevê
@@ -632,8 +889,8 @@ print(f"o braco 'omega ~ pi{_ens.indice_alvo}' entrega peso "
 print(f"bracos no espaco de comportamento: {_ens.mab.n}")
 print()
 
-print(f"{'iter':>5} {'score':>6} {'upd':>5} {'pol':>4} {'kl':>7} {'klmax':>7} "
-      f"{'ent':>6} {'H(mu)':>6} {'div':>6} {'acordo':>7} {'pior':>6} {'mist':>6}")
+print(f"{'iter':>5} {'score':>6} {'upd':>5} {'pol':>4} {'kl':>7} {'ent':>6} "
+      f"{'H(mu)':>6} {'div':>6} {'acordo':>7} {'pior':>6} {'mist':>6} {'nov':>6} {'disc':>6}")
 _hist = []
 for _i in range(1, 31):
     _st = _ens.iterate(); _ens.iteration = _i; _hist.append(_st)
@@ -642,10 +899,11 @@ for _i in range(1, 31):
     _g = lambda k: _st.get(k, float("nan"))
     print(f"{_i:>5} {(_st.get('train_score_mean') or 0):>6.2f} "
           f"{_st['atualizacoes']:>5} {_g('politicas_ativas'):>4.0f} "
-          f"{_g('kl'):>7.4f} {_g('kl_max'):>7.4f} {_g('ent'):>6.3f} "
+          f"{_g('kl'):>7.4f} {_g('ent'):>6.3f} "
           f"{_g('entropia_comportamento'):>6.3f} {_g('divergencia_populacao'):>6.2f} "
           f"{_g('acordo_argmax'):>7.3f} {_g('competencia_pior_membro'):>6.2f} "
-          f"{_g('ganho_da_mistura'):>6.2f}")
+          f"{_g('ganho_da_mistura'):>6.2f} {_g('novidade_media'):>6.3f} "
+          f"{_g('mab_discordancia'):>6.3f}")
 
 _upd = float(np.mean([h["atualizacoes"] for h in _hist[5:]]))
 _teto = cfg.epochs * cfg.minibatches
@@ -698,6 +956,20 @@ if np.isfinite(_div) and _div > 10:
 if _hmu < 0.15:
     _avisos.append(f"PARE: entropia do comportamento = {_hmu:.3f}. O espaco de "
                    "comportamento degenerou num ponto (docs/LBC.md 2.6).")
+_nov = _media([v for v in (h.get("novidade_media", np.nan) for h in _hist[10:])
+               if np.isfinite(v)])
+if np.isfinite(_nov) and _nov > 0.95:
+    _avisos.append(f"atencao: novidade = {_nov:.3f}, quase constante. Sem centragem isso "
+                   "seria bonus de sobrevivencia; confira `betas_centrados`.")
+_disc = _media([v for v in (h.get("mab_discordancia", np.nan) for h in _hist[10:])
+                if np.isfinite(v)])
+# discordancia zero SO e sintoma quando os bracos estao empatados; com um braco
+# claramente melhor, concordar e o comportamento correto
+if (np.isfinite(_disc) and _disc < 0.02
+        and np.isfinite(_pior) and _pior > 0.8):
+    _avisos.append(f"atencao: discordancia entre os bandits = {_disc:.3f} com os bracos "
+                   f"empatados (pior={_pior:.2f}). O conjunto esta agindo como um bandit "
+                   "so justamente onde ele deveria se espalhar.")
 
 print()
 if _avisos:
@@ -1219,17 +1491,451 @@ print(f"   rollout = {ACKTRConfig.rollout}  (default restaurado; era 5 ate 01/09
 # LBC — a populacao. O `10_lbc` mede o algoritmo; este mede se a POPULACAO vale o que
 # custa, e com que eixo de `H`. Ver `docs/LBC.md` §2.12.
 BRACOS_LBC = [
-    "bala_lr_menor", "bala_de_prata", "bala_lote_grande", "bala_sem_concentracao",
+    "epocas2_mabs4_sem_cobertura", "cobertura_25_epocas2_mabs4", "cobertura_25_epocas2", "cobertura_25_epocas1", "cobertura_25_kl_curto",
+    "epocas2_sem_cobertura",
+    "cobertura_25", "cobertura_50", "rho2", "rho4", "cobertura_e_rho",
+    "fiel_ao_paper", "H1_troncos_livres", "H2_novidade", "H3_populacao_de_bandits",
+    "bala_de_prata", "bala_lr_menor", "bala_lote_grande", "bala_sem_concentracao",
     "bala_kl_medio", "bala_aleatoria", "membro_morto", "pop1",
 ]
 
-#: `bala_lr_menor` e a `bala_de_prata` mais a unica correcao que o ensaio dela pediu:
-#: passo menor, para que as 128 atualizacoes caibam dentro do KL em vez de 62. Ver
-#: `_PRE_CFG_LBC` e `docs/LBC.md` 2.14.
-BRACO_PADRAO_LBC = "bala_lr_menor"
+#: O `cobertura_25_epocas2_mabs4` e a melhor configuracao medida com tres sementes do
+#: repositorio (mediana 46,16, piso 23,45, dp 15,42). Este braco SUBTRAI dela o unico
+#: componente que teve a forma forte refutada -- o piso de cobertura, que e desvio nosso e nao
+#: controla a variavel que preve. Empate = codigo a menos e mais fidelidade ao paper.
+#: Ver `docs/LBC.md` 2.19.
+BRACO_PADRAO_LBC = "epocas2_mabs4_sem_cobertura"
 
 _PRE_CFG_LBC = """BRACOS = {
     # =====================================================================
+    # =====================================================================
+    # A SUBTRACAO. O piso de cobertura ganha o lugar dele ou sai. Ver `docs/LBC.md` 2.19.
+    # =====================================================================
+    #
+    # Tres grupos de tres sementes, cada um mudando UMA coisa em relacao ao anterior:
+    #
+    #   grupo      sementes                mediana  media    dp  minimo  maximo  caiu(pico->fim)
+    #   ep4        16,47 / 46,63 / 15,89     16,47  26,33  17,58   15,89   46,63  -28,3 -9,4 -12,7
+    #   epocas2    27,33 / 57,67 / 15,34     27,33  33,45  21,82   15,34   57,67    0,0  0,0  -9,3
+    #   mabs4      46,16 / 52,88 / 23,45     46,16  40,83  15,42   23,45   52,88   -1,2 -2,1  -3,1
+    #
+    # O `mabs4` cumpriu a previsao de bancada da 2.15 no alvo exato. `cobT` por quinto, mesma
+    # semente, so o meta-controlador mudando:
+    #
+    #   epocas2 seed2:  0,13  0,53  0,07  0,00  0,00   travou em pi0 aos 2,5 M, nunca voltou
+    #   mabs4   seed2:  0,00  0,07  0,47  0,93  1,00   travou, DESTRAVOU, convergiu para o alvo
+    #
+    # Fome da seed2: 0,852 -> 0,274. O pareado nao e significativo (+18,83 / -4,79 / +8,12,
+    # media +7,39, dp 11,83, t ~ 1,08), mas o pareado e a lente errada: piso subiu 15,3 -> 23,5,
+    # mediana 27,3 -> 46,2, dp caiu 21,8 -> 15,4 e o TETO caiu 57,7 -> 52,9. E intervencao de
+    # VARIANCIA, nao de desempenho -- exatamente o que "11/12 x 12/12" afirma, e o que tres
+    # amostras pareadas nao detectam.
+    #
+    # E o ganho NAO vem da discordancia: `mab_discordancia` mediana 0,005. Os quatro membros
+    # sao quase clones. O que ajuda e a media de quatro estimativas com janelas de 128 a 32
+    # alisando o UCB para ele nao se comprometer cedo -- o conjunto nao acha o braco certo mais
+    # rapido, ele demora mais para descartar o certo.
+    #
+    # AGORA A SUBTRACAO. O `mabs4` carrega tres componentes e um deles teve a forma forte
+    # REFUTADA na 2.18: o piso de cobertura. A seed2 do `epocas2` tinha `cobL = 0,56` -- mais
+    # da metade dos ambientes cobrindo `pi_alvo` -- e morreu de fome em 85% dos episodios. Quem
+    # preve o score nas doze execucoes e o `cobT`, que o piso nao controla (Spearman +0,78).
+    # E o piso e desvio NOSSO em relacao ao paper.
+    #
+    # Se este braco empatar com o `mabs4`, o piso sai: codigo a menos E mais fidelidade ao LBC
+    # do paper. Se ficar abaixo, o piso ganhou o lugar com evidencia em vez da correlacao de
+    # oito pontos que o originou. Subtrair e mais forte que somar -- nas duas saidas se aprende.
+    #
+    # ATRIBUICAO: controle = as tres sementes do `cobertura_25_epocas2_mabs4`, mesmo `epochs`,
+    # mesmo `n_bandits`. Este braco tira `cobertura_alvo` e nada mais.
+    #
+    # E NAO PERSIGA OS 61,35 DA `bala_de_prata`: e n=1, esta no topo exato da banda historica,
+    # e veio de OUTRO codigo -- foi medida com o freio de KL quebrado, que lhe dava 60,2
+    # atualizacoes por iteracao por acidente. O grupo `ep4` acima E a `bala_de_prata` sob o
+    # codigo atual, e deu 16,47 / 46,63 / 15,89. Boa parte dos 61,35 era o corte acidental do
+    # freio, que as `epochs=2` repoem de proposito. A referencia precisa do mesmo n que o
+    # candidato, e nao tem.
+    "epocas2_mabs4_sem_cobertura": {
+        "gammas": (0.99, 0.995, 0.997),
+        "shapings": (1.0, 0.5, 0.35),
+        "shaping_fracs": (1.0, 0.25, 0.7),
+        "indice_alvo": 1,
+        "concentracao_omega": 49.0,
+        "epochs": 2,
+        "n_bandits": 4,
+    },
+
+    # =====================================================================
+    # =====================================================================
+    # O BANDIT TRAVADO NO BRACO ERRADO. Ver `docs/LBC.md` 2.18.
+    # =====================================================================
+    #
+    # As tres sementes do `cobertura_25_epocas2`, pareadas com o controle de `epochs=4`:
+    #
+    #   seed0: 16,47 -> 27,33 (+10,86)   seed1: 46,63 -> 57,67 (+11,04)
+    #   seed2: 15,89 -> 15,34 (-0,56)
+    #   Delta media +7,12  dp 6,65  t ~ 1,85 com 3 pares  sinal consistente: NAO
+    #
+    # NAO esta confirmado, e a seed2 e a razao. Ela falha do mesmo jeito nas duas condicoes,
+    # e nao e saturacao -- os indicadores de saturacao dela sao IDENTICOS aos da seed0, que
+    # marcou 12 pontos a mais:
+    #
+    #                 score  cobT  cobL   fome  H_fim  ec_no_teto  clipfrac
+    #     seed1       57,67  0,95  0,79  0,218  0,152         10%     0,255
+    #     seed0       27,33  0,92  0,67  0,145  0,103         86%     0,339
+    #     seed2       15,34  0,14  0,56  0,852  0,092         86%     0,340
+    #
+    # O que separa a seed0 da seed2 e `cobT`. Rastreando o braco de topo por quinto do treino:
+    #
+    #     seed0:  0,60  1,00  1,00  1,00  1,00     (achou pi_alvo e ficou)
+    #     seed2:  0,13  0,53  0,07  0,00  0,00     (foi para pi0 em 2,5 M e nunca voltou)
+    #
+    # Sao DUAS falhas dissociaveis e as `epochs=2` so tocam numa. Saturacao: consertada nas
+    # tres. Bandit travado: intocada, e na seed2 ela domina.
+    #
+    # E o piso de cobertura, na forma forte, esta REFUTADO: a seed2 tinha `cobL = 0,56`, mais
+    # da metade dos ambientes se comportando como `pi_alvo`, e morreu de fome em 85% dos
+    # episodios. Nas doze execucoes quem preve o score nao e o `cobL` que o piso controla --
+    # e o `cobT` que ele NAO controla (Spearman +0,78 contra o score). A intervencao da 2.16
+    # foi apontada para a variavel que dava para mexer, nao para a que preve.
+    #
+    # ESTE BRACO TEM UMA PREVISAO REGISTRADA DE ANTES. A 2.15 mediu em bancada, antes de
+    # qualquer execucao: com tres bracos quase empatados e 12 sementes, o bandit unico trava
+    # no braco errado em 1 delas e o conjunto de quatro em NENHUMA (11/12 x 12/12). Foi por
+    # isso que o `PopulacaoDeBandits` entrou no codigo. Acabamos de observar esse evento de
+    # 1-em-12, e ele custou 42 pontos.
+    #
+    # O `n_bandits` nunca rodou por cima do estimador de KL corrigido: a unica execucao com
+    # quatro bandits foi o `fiel_ao_paper` (1,58), que trazia junto o KL de 2,08e5, os troncos
+    # livres e o eixo de novidade -- ininterpretavel.
+    #
+    # ATRIBUICAO: o grupo de controle JA EXISTE -- as tres sementes do `cobertura_25_epocas2`,
+    # mesmo codigo, mesmo `epochs`. Este braco muda `n_bandits` e nada mais.
+    #
+    # As `epochs=2` ficam apesar de nao confirmadas: nas duas sementes em que a saturacao era
+    # o gargalo elas a removeram de forma mecanicamente legivel, e na terceira nao custaram
+    # nada. Se a seed2 continuar em 15 com quatro bandits, o que cai nao e `epochs` -- e a
+    # tese de que o meta-controlador e salvavel neste dominio, e a linha da arena passa a ser
+    # a variancia (15 a 62 pontos com a MESMA configuracao e o MESMO codigo), que e um
+    # resultado sobre o algoritmo e nao uma derrota de engenharia.
+    "cobertura_25_epocas2_mabs4": {
+        "gammas": (0.99, 0.995, 0.997),
+        "shapings": (1.0, 0.5, 0.35),
+        "shaping_fracs": (1.0, 0.25, 0.7),
+        "indice_alvo": 1,
+        "concentracao_omega": 49.0,
+        "cobertura_alvo": 0.25,
+        "epochs": 2,
+        "n_bandits": 4,
+    },
+
+    # =====================================================================
+    # =====================================================================
+    # O FREIO QUEBRADO ERA ESTRUTURAL. Ver `docs/LBC.md` 2.17.
+    # =====================================================================
+    #
+    # As tres sementes do `cobertura_25` deram 16,47 / 46,63 / 15,89 -- mediana 16,5, abaixo
+    # da banda historica [24,8 - 61,4]. E o teste NAO responde a pergunta que fazia, porque
+    # eu embarquei DUAS mudancas no mesmo pacote: o piso de cobertura e a correcao do
+    # estimador de KL. Foi exatamente o erro que eu tinha acabado de dizer para nao cometer.
+    #
+    # Mas o que as tres compraram e melhor que o que iam comprar: uma comparacao CONTROLADA
+    # do orcamento de gradiente, contra a `bala_de_prata` (61,35), com a curva de fome nova
+    # mostrando o mecanismo passo a passo.
+    #
+    #   execucao          upd/it   clipfrac  ent_coef no teto  H_alvo fim   score
+    #   bala_de_prata       60,2      0,17         3%             0,159     61,35
+    #   cobertura_25 s1    125,5      0,35        39%             0,140     46,63
+    #   cobertura_25 s0    124,8      0,33        70%             0,091     16,47
+    #   cobertura_25 s2    128,0      0,43        78%             0,032     15,89
+    #
+    # A cadeia inteira, e cada elo esta medido:
+    #
+    #   o KL corrigido para de disparar por engano  ->  upd/it 60 vira 125
+    #   ->  a politica anda longe de onde o lote foi coletado (clipfrac 0,17 -> 0,33-0,43)
+    #   ->  a entropia desaba PASSANDO do teto da realimentacao (`ent_coef` pregado em 0,15
+    #       em 70-78% das iteracoes, e mesmo assim H_alvo cai abaixo do `ent_alvo` de 0,10)
+    #   ->  a politica avaliada satura  ->  atrator de fome  ->  o score DESABA
+    #
+    # E o colapso e visivel na curva pela primeira vez, porque `eval_fim_fome` passou a ser
+    # logado. Na seed0: pico de 44,8 em 1,8 M com fome 0,02, e dali a fome sobe 0,25 (3,0 M)
+    # -> 0,64 (3,5 M) -> 0,76 (4,0 M) enquanto o score cai para 16,5. Nao e undertraining.
+    # E overtraining com colapso, e ele comeca depois do pico.
+    #
+    # Ou seja: o freio quebrado era ESTRUTURAL. Ele disparava pelo motivo errado e cortava a
+    # atualizacao pelo motivo certo. Consertar o instrumento sem repor a funcao dele foi o
+    # que quebrou as tres execucoes.
+    #
+    # Isto tambem fecha a §2.16: `r(score, atualizacoes) = -0,40` deixou de ser correlacao
+    # entre execucoes heterogeneas e virou comparacao controlada. Mais gradiente sobre o
+    # MESMO lote e ativamente nocivo aqui, e agora se sabe por onde ele faz o estrago.
+    #
+    # A REPOSICAO. O que falhou foi o quanto a politica anda para longe do lote que a
+    # coletou. Entao o corte volta como ORCAMENTO DECLARADO, e nao como efeito colateral de
+    # um estimador enviesado: `epochs` 4 -> 2 da 64 atualizacoes de teto, ao lado das 60,2
+    # que a `bala_de_prata` de fato recebeu. Determinstico, sem estimador e sem malha de
+    # controle no meio.
+    #
+    # E nao e uma concessao ao contrato de orcamento -- e um passo na direcao do paper. O
+    # `docs/ORCAMENTO_DE_GRADIENTE.md` manda "declarar e estreitar", e a linhagem do LBC e
+    # o IMPALA, que faz UM passe por rollout. Quatro epocas sempre foram o desvio; duas sao
+    # menos desvio que quatro.
+    #
+    # ATRIBUICAO: o grupo de controle JA EXISTE -- as tres sementes acima, mesma
+    # configuracao, mesmo codigo, 125 upd/it. Este braco muda `epochs` e nada mais.
+    "cobertura_25_epocas2": {
+        "gammas": (0.99, 0.995, 0.997),
+        "shapings": (1.0, 0.5, 0.35),
+        "shaping_fracs": (1.0, 0.25, 0.7),
+        "indice_alvo": 1,
+        "concentracao_omega": 49.0,
+        "cobertura_alvo": 0.25,
+        "epochs": 2,
+    },
+
+    # O IMPALA ao pe da letra: um passe por rollout, 32 atualizacoes.
+    #
+    # REVISADO depois das duas sementes do `epocas2` (§2.18): as `epochs=2` gastam 4.914
+    # atualizacoes totais e a `bala_de_prata` gastava 4.636 -- o orcamento total EMPATOU, e as
+    # duas curvas ainda subiam no apito. Cortar para uma epoca corta o total pela METADE, para
+    # baixo do ponto que acabou de funcionar. O eixo nao e "menos reuso e sempre melhor", e
+    # "reuso alto satura", e esse limite ja foi encontrado. Este braco virou verificacao do
+    # outro lado do vale -- se ele piorar, confirma que o ponto bom e aqui -- e NAO e
+    # prioridade. A prioridade e a seed2 do padrao.
+    "cobertura_25_epocas1": {
+        "gammas": (0.99, 0.995, 0.997),
+        "shapings": (1.0, 0.5, 0.35),
+        "shaping_fracs": (1.0, 0.25, 0.7),
+        "indice_alvo": 1,
+        "concentracao_omega": 49.0,
+        "cobertura_alvo": 0.25,
+        "epochs": 1,
+    },
+
+    # A alternativa adaptativa: manter as 4 epocas e apertar o freio ate ele cortar na taxa
+    # que a `bala_de_prata` cortava. O k3 sob `mu` inflava o KL cerca de 4x nas entropias
+    # dessas execucoes (bancada na §2.16), entao 0,03/4 ~ 0,0075 reproduz o ponto de corte
+    # antigo com o numero certo. Fica como sibling, e nao como padrao, porque reamarra o
+    # corte a uma quantidade que se move com a saturacao -- que e o que deu errado antes.
+    "cobertura_25_kl_curto": {
+        "gammas": (0.99, 0.995, 0.997),
+        "shapings": (1.0, 0.5, 0.35),
+        "shaping_fracs": (1.0, 0.25, 0.7),
+        "indice_alvo": 1,
+        "concentracao_omega": 49.0,
+        "cobertura_alvo": 0.25,
+        "target_kl": 0.0075,
+    },
+
+    # O contrafactual que separa cobertura de epocas de vez: `epochs=2` SEM o piso. Se este
+    # empatar com o `cobertura_25_epocas2`, o piso de cobertura nao fez nada e a §2.16
+    # estava medindo a variavel errada; se ficar abaixo, o piso vale.
+    "epocas2_sem_cobertura": {
+        "gammas": (0.99, 0.995, 0.997),
+        "shapings": (1.0, 0.5, 0.35),
+        "shaping_fracs": (1.0, 0.25, 0.7),
+        "indice_alvo": 1,
+        "concentracao_omega": 49.0,
+        "epochs": 2,
+    },
+
+    # =====================================================================
+    # =====================================================================
+    # A COBERTURA -- a unica variavel que a auditoria das oito execucoes encontrou.
+    # =====================================================================
+    #
+    # Oito execucoes, mesma arena, mesma semente na maioria: 61,35 / 43,33 / 42,77 / 38,82
+    # / 28,53 / 24,82 / 1,58 / 0,57. Duas delas sao a MESMA configuracao e a MESMA semente
+    # e diferem por 36,5 pontos. Passamos cinco iteracoes ajustando botoes dentro dessa
+    # banda de ruido. Entao paramos e auditamos as oito de uma vez, procurando o que
+    # separa as boas das ruins -- nao o que a teoria diz que deveria separar.
+    #
+    #   execucao                             score    fome    cob     upd
+    #   conc49_bala_de_prata                 61,35   0,003   0,95   4.636
+    #   conc100_bala_de_platina              43,33   0,149   0,39   4.355
+    #   H_shaping                            42,77   0,104   0,92   2.470
+    #   resnet_small (a primeira corrigida)  38,82   0,049   0,96     938
+    #   bala_de_ouro                         28,53   0,206   0,04   9.611
+    #   conc49_bala_de_prata_antigo          24,82   0,652   0,23   4.205
+    #   fiel_ao_paper                         1,58   0,998   0,00   3.400
+    #   antes_das_correcoes                   0,57   1,000   0,19   9.856
+    #
+    #   r(score, fome)  = -0,94      r(score, cobertura) = +0,77
+    #   r(fome, cob)    = -0,73      r(score, ATUALIZACOES) = -0,40
+    #
+    # `cob` e a fracao de iteracoes em que o braco de topo do bandit tinha `omega`
+    # concentrado na politica AVALIADA. As quatro de cobertura alta sao as quatro melhores,
+    # todas com fome <= 0,15; as de cobertura baixa sao as quatro piores, duas delas com
+    # 100% de fome. E a tese do ORCAMENTO DE GRADIENTE, que eu defendi por tres iteracoes,
+    # esta MORTA: a correlacao com `atualizacoes` e NEGATIVA, e quem a matou foi a propria
+    # `bala_de_ouro` do Victor -- 9.611 atualizacoes, o maior orcamento da tabela, 28,53.
+    #
+    # O MECANISMO ja estava escrito no docstring do `vtrace`, antes de alguem precisar
+    # dele. Com `rho_barra = 1` -- o valor usado nas OITO execucoes -- o critico do V-trace
+    # converge para o valor da politica de COMPORTAMENTO, nao da alvo. Enquanto
+    # `mu ~= pi_alvo` isso da na mesma. Quando o bandit vai para `omega ~= pi2`, o critico
+    # de `pi_alvo` passa a avaliar OUTRA politica: `pi_alvo` deriva para o atrator de andar
+    # em circulo e NADA no alvo de valor sabe que isso e ruim, porque a punicao de fome
+    # mora em estados que o comportamento nunca visita. E exatamente por isso que o PPO
+    # nunca cai nele -- sendo on-policy, a cobertura e 100% por construcao.
+    #
+    # As duas correcoes abaixo atacam o mesmo mecanismo por lados opostos, e sao
+    # independentes: uma muda QUEM se visita, a outra muda O QUE o critico estima.
+
+    # (A) PISO DE COBERTURA. Uma fracao dos ambientes usa sempre `omega` concentrado na
+    #     avaliada; a faixa de `tau` que o bandit escolheu e MANTIDA, so o padrao de
+    #     `omega` e trocado. O meta-controlador segue livre nos outros 75%.
+    #
+    #     Por que isto e um desvio honesto e nao um sequestro do algoritmo: o paper nao
+    #     avalia uma politica so -- todas as `N` importam. A arena avalia `pi_alvo` e e ela
+    #     que entra na tabela. Essa assimetria e NOSSA, nao do LBC. Garantir cobertura do
+    #     que se mede corrige o nosso protocolo de avaliacao, nao a escolha do bandit.
+    #
+    #     25% e o padrao porque as quatro boas execucoes ficaram entre 92% e 96% de
+    #     cobertura EMERGENTE -- o piso nao precisa ser alto, precisa existir. `cobertura_50`
+    #     mede se mais e melhor, ou se comeca a estrangular o espaco de comportamento.
+    "cobertura_25": {
+        "gammas": (0.99, 0.995, 0.997),
+        "shapings": (1.0, 0.5, 0.35),
+        "shaping_fracs": (1.0, 0.25, 0.7),
+        "indice_alvo": 1,
+        "concentracao_omega": 49.0,
+        "cobertura_alvo": 0.25,
+    },
+    "cobertura_50": {
+        "gammas": (0.99, 0.995, 0.997),
+        "shapings": (1.0, 0.5, 0.35),
+        "shaping_fracs": (1.0, 0.25, 0.7),
+        "indice_alvo": 1,
+        "concentracao_omega": 49.0,
+        "cobertura_alvo": 0.50,
+    },
+
+    # (B) `rho_barra` ACIMA DE 1. O parametro que literalmente decide se o critico de
+    #     `pi_alvo` estima `pi_alvo` ou `mu`, e que nunca foi tocado em NENHUMA das oito
+    #     execucoes. `rho_barra = 1` e o canonico do IMPALA e a escolha certa quando se
+    #     quer o valor do comportamento; aqui nos queremos o da alvo.
+    #
+    #     O preco e variancia: `razao_truncada` ja marca 0,23 com o teto em 1, ou seja um
+    #     quarto das amostras esta saturado, e soltar o teto solta essa variancia dentro do
+    #     alvo de valor. Por isso dois niveis, e por isso `razao_truncada` e `ev` sao os
+    #     numeros a olhar: se `ev` DESABAR, a variancia ganhou e o caminho e o (A).
+    "rho2": {
+        "gammas": (0.99, 0.995, 0.997),
+        "shapings": (1.0, 0.5, 0.35),
+        "shaping_fracs": (1.0, 0.25, 0.7),
+        "indice_alvo": 1,
+        "concentracao_omega": 49.0,
+        "rho_barra": 2.0,
+    },
+    "rho4": {
+        "gammas": (0.99, 0.995, 0.997),
+        "shapings": (1.0, 0.5, 0.35),
+        "shaping_fracs": (1.0, 0.25, 0.7),
+        "indice_alvo": 1,
+        "concentracao_omega": 49.0,
+        "rho_barra": 4.0,
+    },
+
+    # (A)+(B). Existe para o caso de cada uma sozinha mover metade da agulha -- mas NAO
+    # e o padrao, porque com as duas juntas nao ha atribuicao possivel, e porque a
+    # amplitude entre sementes desta arena (36,5 pontos na MESMA configuracao) significa
+    # que UM braco em TRES sementes vale mais que TRES bracos em uma semente. Rode
+    # `cobertura_25` nas sementes 0, 1 e 2 antes de rodar qualquer outro daqui.
+    "cobertura_e_rho": {
+        "gammas": (0.99, 0.995, 0.997),
+        "shapings": (1.0, 0.5, 0.35),
+        "shaping_fracs": (1.0, 0.25, 0.7),
+        "indice_alvo": 1,
+        "concentracao_omega": 49.0,
+        "cobertura_alvo": 0.25,
+        "rho_barra": 2.0,
+    },
+
+    # =====================================================================
+    # =====================================================================
+    # OS TRES DESVIOS DECLARADOS QUE NUNCA FORAM TESTADOS.
+    # =====================================================================
+    #
+    # Seis execucoes depois, o quadro e este: 0,57 / 38,82 / 42,77 / 24,82 / 61,35 / 28,53.
+    # As duas do meio, 24,82 e 61,35, sao a MESMA configuracao e a MESMA semente -- 36,5
+    # pontos de amplitude, a maior do repositorio (o `RESULTADOS.md` mede 3,45 para o PPO
+    # denso e 27,01 para o Rainbow, e essas sao entre sementes DIFERENTES). Todas as outras
+    # caem dentro dessa banda. Ou seja: nenhum ajuste que fizemos ate aqui e distinguivel
+    # de ruido, e o `RESULTADOS.md` ja listava `lbc/...: 1 de 3 -- faltam 2`.
+    #
+    # Entao paramos de ajustar botao e fomos atras do que o paper faz e nos NAO fazemos.
+    # Eram tres desvios declarados em `docs/LBC.md` §2.1, §2.2 e §2.3, todos escritos com
+    # uma justificativa e nenhum jamais medido.
+    #
+    # H1 -- TRONCO COMPARTILHADO (§2.1, a Assumption 1 do paper).
+    #   O paper trata cada politica como um modelo inteiro e independente. Nos penduramos
+    #   as tres num tronco so, alegando que tres redes triplicariam o custo por passo. O
+    #   argumento tinha um furo: o contrato iguala passos de AMBIENTE, nao FLOPs -- e a
+    #   execucao compartilhada gastou 1.073 s contra 2.689 s do PPO, sobrava folga. Enquanto
+    #   isso o custo foi medido: as cabecas divergem ate 13,7 nats brigando pelo mesmo
+    #   tronco, o KL por atualizacao sobe e o freio come metade do orcamento. Este e o
+    #   suspeito numero um, e e o unico com evidencia medida a favor.
+    #
+    # H2 -- `RS` COMO SHAPING EM VEZ DE NOVIDADE (§2.2).
+    #   No paper `h_i = (gamma_i, RS_i)` e o `RS` e o bonus INTRINSECO do NGU: novidade.
+    #   Nos substituimos pelo coeficiente do shaping potencial, que e a coisa oposta --
+    #   shaping empurra para a comida, novidade empurra para o que nao foi visto. A politica
+    #   de "beta alto" nao ficava exploratoria, ficava guiada; a de beta zero nao ficava
+    #   exploratoria, ficava cega, e foi a pi2 que morreu valendo 2,03 pontos com 99% de
+    #   fome. Aqui o eixo e a novidade episodica de verdade, na forma tabular (contagem por
+    #   celula, `1/sqrt(n)`) -- que e o que o k-NN do NGU aproxima quando o estado e imagem.
+    #   CENTRADA: o bonus cru tem piso de ~0,68 medido, e um bonus positivo por passo que
+    #   nao termina tornaria NAO terminar valioso, que e o mecanismo que matou a pi2.
+    #
+    # H3 -- UM BANDIT EM VEZ DE UMA POPULACAO (§4.2).
+    #   O paper ensembla varios MABs com `c` diferentes e substitui membros periodicamente.
+    #   Nos usamos um. A justificativa era que a janela deslizante ja bastava. Nao bastou: o
+    #   que separou 61,35 de 24,82 foi QUAL BRACO o bandit fixou -- a boa em `w~pi1` (a
+    #   politica avaliada), a ruim em `w~pi2` (outra). Um bandit so, com um `c` so, e ponto
+    #   unico de falha; se prende no braco errado cedo, a execucao inteira treina a avaliada
+    #   com dados de outra politica.
+    #
+    #   MEDIDO EM BANCADA, antes de gastar GPU: com 3 bracos quase empatados e 12 sementes,
+    #   o bandit unico trava no braco errado em 1 delas e o conjunto em nenhuma (11/12 x
+    #   12/12). Ja a nao-estacionariedade -- que e a justificativa que o PAPER da -- o
+    #   conjunto nao resolve: 0,676 contra 0,673, empate, porque a janela deslizante do
+    #   `BanditUCB` ja tratava isso e o argumento da §2.3 sobrevive. E a substituicao
+    #   periodica do §4.2 PIORA (0,592), porque reciclar um membro joga fora a evidencia
+    #   dele -- entra no codigo, entra desligada.
+    #
+    # TODOS mantem `lr_start = 1e-4`. O `bala_de_ouro` provou que baixar o passo para 3e-5
+    # compra o orcamento cheio (38.429 atualizacoes) e perde o aprendizado (28,53, curva
+    # ainda subindo devagar no ultimo passo). Se a H1 estiver certa, o orcamento volta
+    # sozinho: sem tronco compartilhado nao ha conflito de gradiente para inflar o KL.
+    "fiel_ao_paper": {
+        "tronco_compartilhado": False,
+        "betas": (0.3, 0.0, 0.1),
+        "n_bandits": 4,
+        "indice_alvo": 1,
+        "concentracao_omega": 49.0,
+    },
+
+    # ------------------------------------------------- uma hipotese de cada vez
+    # Sobre a `bala_de_prata`, para que a atribuicao seja possivel. Rode o `fiel_ao_paper`
+    # primeiro: se ele nao mover a agulha, os tres isolados tambem nao vao.
+    "H1_troncos_livres": {
+        "tronco_compartilhado": False,
+        "gammas": (0.99, 0.995, 0.997),
+        "shapings": (1.0, 0.5, 0.35), "shaping_fracs": (1.0, 0.25, 0.7),
+        "indice_alvo": 1, "concentracao_omega": 49.0,
+    },
+    "H2_novidade": {
+        "betas": (0.3, 0.0, 0.1),
+        "indice_alvo": 1, "concentracao_omega": 49.0,
+    },
+    "H3_populacao_de_bandits": {
+        "n_bandits": 4,
+        "gammas": (0.99, 0.995, 0.997),
+        "shapings": (1.0, 0.5, 0.35), "shaping_fracs": (1.0, 0.25, 0.7),
+        "indice_alvo": 1, "concentracao_omega": 49.0,
+    },
+
     # O BRACO PADRAO -- a bala de prata mais a correcao que o ensaio dela pediu.
     # =====================================================================
     #
@@ -1417,6 +2123,70 @@ for _k, _v in sorted(BRACOS[BRACO].items()):
 
 """
 
+PRE_CFG_MEME = """# ---------------------------------------------------------------- os tres botoes
+# Os padroes SAO os do paper. Mexer em qualquer um deles marca a variante sozinho
+# (`nfnet_small+gmax0.995`, `+eps0.01`, `+spi10`), entao um braco de diagnostico nunca
+# divide uma linha da arena com o braco fiel. Ver `docs/MEME.md` 8.
+GAMMA_MAX = 0.9997      # @param [0.9997, 0.995, 0.99] {type:"raw"}
+EPSILON_ACAO = 0.0001   # @param [0.0001, 0.01, 0.05] {type:"raw"}
+SPI = 6.0               # @param [6.0, 3.0, 10.0] {type:"raw"}
+
+"""
+# ---------------------------------------------------------------------------------
+# DreamerV3 — §7 do `docs/DREAMERV3.md`. Como o `92`, estes braços **acrescentam**
+# fidelidade ao padrão: o `09_dreamerv3` já é a versão com os seis desvios corrigidos
+# (36,98 → 64,37), e o que sobra são quatro itens do paper que ficaram de fora, mais
+# dois eixos de orçamento que a curva pede.
+# ---------------------------------------------------------------------------------
+BRACOS_DREAMER = [
+    # os quatro do paper, juntos e um a um
+    "fiel_ao_paper", "clip1000", "latente32x32", "normas_do_paper",
+    # os dois eixos de orçamento, que são desvio declarado e não descuido
+    "razao32", "janela64",
+]
+
+#: O braço pré-selecionado. Aqui não há "só rodar" — o agente oficial é o `09_dreamerv3`,
+#: e este notebook é o menu. Vem em `fiel_ao_paper` porque a pergunta que interessa é se
+#: os quatro **juntos** movem a curva; as isolações existem para atribuir depois.
+BRACO_PADRAO_DREAMER = "fiel_ao_paper"
+
+_PRE_CFG_DREAMER = """BRACOS = {
+    # ---------------------------------------------------------- os quatro juntos
+    "fiel_ao_paper": {"max_grad_norm_modelo": 1000.0, "preset": "dreamer_small_32x32",
+                      "norma": "camada", "pre_gru_normalizado": True},
+
+    # ------------------------------------------------------------- um de cada vez
+    # O unico com medida direta: a norma global do gradiente do modelo do mundo fica em
+    # 384 (min 277, max 649) no tamanho de lote do contrato, contra um limite de 100.
+    # 100% dos passos batem, cada um escalado por ~0,26. A referencia usa 1000 aqui e
+    # 100 no ator-critico (run_experiment.py:246-250). Ver docs/DREAMERV3.md 7.1.
+    "clip1000":        {"max_grad_norm_modelo": 1000.0},
+
+    # z de 16x16 para 32x32. Na referencia o latente e 32x32 em TODOS os tamanhos
+    # regulares, de XXS a XL -- so `h`, a largura densa e a CNN escalam. dim_estado
+    # sai de 512 para 1280, entao este braco custa mais que os outros tres somados.
+    "latente32x32":    {"preset": "dreamer_small_32x32"},
+
+    # LayerNorm nas convolucoes (era GroupNormalization) e o bloco pre-GRU
+    # Dense -> LayerNorm -> SiLU (era Dense cru). Ver nets/dreamer.build_entrada_gru.
+    "normas_do_paper": {"norma": "camada", "pre_gru_normalizado": True},
+
+    # ---------------------------------------------------- os dois de orcamento
+    # A curva de 64,37 subiu 10,3 pontos no ultimo milhao e nao dobrou. razao 32 e o
+    # proximo degrau, e custa o do MuZero (~12 h por semente).
+    "razao32":  {"train_ratio": 32.0},
+    # 64 e o batch_length da referencia. Aqui METADE os passos de gradiente para a
+    # mesma razao, que e o contrario do que a curva pede -- roda por fidelidade, nao
+    # por expectativa.
+    "janela64": {"seq_len": 64},
+}
+print(f"braco: {BRACO}  (o padrao e o 09_dreamerv3; aqui se ACRESCENTA fidelidade a ele)")
+for _k, _v in sorted(BRACOS[BRACO].items()):
+    print(f"   {_k} = {_v!r}")
+
+"""
+
+
 ABLACOES = {
 
     "alphazero": (BRACOS_ABLACAO, BRACO_PADRAO, _PRE_CFG_ABLACAO),
@@ -1424,6 +2194,7 @@ ABLACOES = {
     "acktr": (BRACOS_ACKTR, BRACO_PADRAO_ACKTR, _PRE_CFG_ACKTR),
     "lbc": (BRACOS_LBC, BRACO_PADRAO_LBC, _PRE_CFG_LBC),
     "lbc_ouro": (BRACOS_OURO, BRACO_PADRAO_OURO, _PRE_CFG_OURO),
+    "dreamer": (BRACOS_DREAMER, BRACO_PADRAO_DREAMER, _PRE_CFG_DREAMER),
 }
 
 #: Braços que a célula de diagnóstico curta **não** roda, por ablação. Só o ACKTR tem —
@@ -1625,6 +2396,110 @@ NOTEBOOKS = [
                   "medição e vira o K-FAC bit a bit. Ver `docs/EKFAC.md` §3.2, §3.3, §5.1 "
                   "e §5.2 — esta última é o par limpo, e a resposta que ele deu."},
     {
+        "arquivo": "13_meme.ipynb",
+        "titulo": "MEME — o Agent57 com sete consertos",
+        "modulos": ["snakeai/bandit.py", "snakeai/memory/replay.py",
+                    "snakeai/memory/sequencia.py", "snakeai/nets/meme.py",
+                    "snakeai/agents/meme.py"],
+        "agente": "MEME",
+        "config": "MEMEConfig",
+        "rede_padrao": "nfnet_small",
+        "pre_cfg": PRE_CFG_MEME,
+        "extra_cfg": ("    gamma_max=GAMMA_MAX,\n"
+                      "    epsilon_acao=EPSILON_ACAO,\n"
+                      "    replay_ratio=SPI,\n"),
+        "resumo":
+            "O paper se chama *Human-level Atari 200x faster*, e o \"200x\" é o assunto. O "
+            "Agent57 foi o primeiro agente a passar do humano nos 57 jogos do ALE e cobrou "
+            "**78 bilhões** de quadros por isso; o MEME faz o mesmo em **390 milhões**. Não "
+            "é um algoritmo novo — é o Agent57 com sete consertos, cada um endereçando um "
+            "gargalo nomeado, e o paper os rotula por tipo de limitação. Este notebook roda "
+            "os sete.\n\n"
+            "| | o gargalo | o conserto |\n"
+            "|---|---|---|\n"
+            "| **A1** | a rede-alvo é um teto de velocidade: nada aprendido propaga mais "
+            "rápido do que ela é copiada | bootstrap pela rede **online**, estabilizado por "
+            "uma região de confiança que mascara o passo só quando o valor saiu de `α·σ` "
+            "**e** o erro de TD aponta para fora (eqs. 1 e 2) |\n"
+            "| **A2** | o Retrace corta traços agressivamente sob política `ε`-gulosa; o "
+            "Q(λ) do Peng não corrige nada | **Soft Watkins Q(λ)**: o corte do Watkins com "
+            "tolerância `κ` e esperança sob `π` no lugar do `max` (eqs. 3 e 4) |\n"
+            "| **B1** | 16 políticas com `γ` de 0,97 a 0,9997 produzem `Q` de escalas "
+            "incomparáveis, e a maior domina o gradiente | erro de TD dividido por "
+            "`σ_j = max(σ^corrente, σ^lote, 0,01)`, na perda **e** na prioridade |\n"
+            "| **B2** | o Agent57 treina só a política que coletou a trajetória | treino de "
+            "**mistura cruzada**: peso `η` na de comportamento, `(1−η)/N` no resto (eq. 5) |\n"
+            "| **C1** | camadas de normalização atrapalharam no cenário deles | tronco "
+            "NFNet, sem normalização, com profundidade estocástica de máscara **fixa ao "
+            "longo da trajetória** |\n"
+            "| **C2** | `Q_e` e `Q_i` em redes separadas custam caro e impedem compartilhar "
+            "features | tronco compartilhado e perda sobre o `Q` **combinado** — a eq. 6 "
+            "mostra que a perda decomposta perde os termos cruzados |\n"
+            "| **D** | a ação gulosa troca a cada atualização (*policy churn*), e isso "
+            "envenena as correções off-policy | cabeça `π_dist` **destilada** da política "
+            "`ε`-gulosa induzida por `Q` (eq. 8). É ela quem age, e é sob ela que o Soft "
+            "Watkins toma esperança |\n\n"
+            "Mais o que o MEME herda do Agent57 e sem o que nada disso significa nada: a "
+            "**família de 16 políticas** `(β_j, γ_j)` das eqs. 9 e 10, o **bandit UCB "
+            "descontado** que escolhe qual delas age em cada episódio, e a recompensa "
+            "intrínseca **NGU** — novidade episódica por k-vizinhos sobre um embedding "
+            "controlável, modulada por RND de longo prazo.\n\n"
+            "**A rede é a do Apêndice B, inteira.** Tronco NFNet sem camadas de "
+            "normalização (`C1`), as seis features não-visuais do B.2 — ação anterior, as "
+            "três recompensas anteriores e o *embedding* de predição de ação — projetadas "
+            "em 192 e concatenadas com o tronco, um núcleo **LSTM**, e as cabeças sobre "
+            "`concat(entrada do núcleo, saída da LSTM)`. O replay guarda o estado "
+            "recorrente de cada passo, que é o que `Burn-in = 0` da Tabela 2 pressupõe: "
+            "sem estado guardado o learner desenrolaria a janela a partir de uma memória "
+            "vazia enquanto o ator a percorreu com a memória cheia.\n\n"
+            "**O que você está vendo na arena.** A política medida é o membro `0` da "
+            "família: `β_0 = 0`, a única treinada **só** na recompensa do jogo, com "
+            "`γ = 0,9997`. As outras 15 existem para explorar e para dar gradiente às 16 "
+            "cabeças de uma vez; nenhuma delas entra no número. E ela é medida **com** o "
+            "NGU ligado, como os *evaluators* do Apêndice D: alimentar zeros nos canais de "
+            "recompensa intrínseca mediria uma política que nenhum passo do treino "
+            "produziu.\n\n"
+            "**O tronco padrão aqui é `nfnet_small`, e não o do contrato.** É o `C1`, e "
+            "desligá-lo apagaria um dos sete consertos; o precedente é o `09_dreamerv3`, "
+            "que também roda o tronco dele. O par comparável com os outros doze é "
+            "`REDE = \"resnet_small\"`, que ganha identidade própria na arena pelo nome da "
+            "variante — os dois têm ~1,2 M de parâmetros, então a diferença entre eles é "
+            "de **normalização**, não de capacidade.\n\n"
+            "**O que olhar, e o que as três primeiras execuções já responderam.** Elas "
+            "terminaram em 12,2–12,9 pontos com 88–99% dos episódios encerrados por fome, "
+            "e a autópsia está em `docs/MEME.md` §8. O resumo: **não houve atrator** — a "
+            "fome já estava em 97% no passo 56 k, com score 0,6, e *caiu* ao longo do "
+            "treino. O teto é eficiência de rota: **35 a 44 passos por comida**, contra um "
+            "ótimo de 5 a 7, e 12 comidas a 37 passos é exatamente onde o limite "
+            "`starve_base + 2·comprimento` corta. Três leituras, nesta ordem:\n\n"
+            "* **`passos_por_comida` e `passos_por_comida_p95`** — a variável causal, "
+            "medida a partir desta versão. Se a média cair e o p95 não, a rota média "
+            "melhorou e a morte continua sendo de cauda;\n"
+            "* **`lambda_medio`** é a Figura 5: quanto do traço sobrevive ao corte. "
+            "Retrace fica em ~0,25; o Soft Watkins com `κ = 0,01` deveria ficar perto de "
+            "0,8. Nas três execuções terminou em 0,92 — quase nada é cortado, porque a "
+            "política destilada é quase determinística;\n"
+            "* **`confianca_frac`** é a fração que **entra** na perda, e terminou em "
+            "0,995: a região de confiança do `A1` estava inerte. `kl_frac` fechou em 0,99, "
+            "o mesmo para a restrição do `D`. Dois dos sete consertos desligados no fim do "
+            "treino, e `alvo_periodo` é o botão do primeiro.\n\n"
+            "**A suspeita principal é o `γ`.** A política medida é o membro 0, e as eqs. 9 "
+            "e 10 amarram `β` e `γ` em direções opostas: o único braço puramente "
+            "extrínseco é também o de horizonte mais longo, `γ = 0,9997` — 3.333 passos, "
+            "num episódio de ~400. Comer daqui a 10 passos vale 0,9970 e daqui a 40 vale "
+            "0,9880: **0,9% de diferença**. Com o `γ = 0,995` do SOAP a mesma comparação "
+            "dá 13%, e o gradiente a favor de eficiência é ~14 vezes mais forte. O "
+            "`GAMMA_MAX` da célula de parâmetros é esse botão, e mudá-lo marca a variante "
+            "sozinho.\n\n"
+            "**E o orçamento de gradiente.** O contrato dá 5 M passos de ambiente, e a "
+            "`SPI` os converte em atualizações: com 6,0 são ~5.860, contra os ~2.900 das "
+            "execuções de setembro (que rodaram a 3,0 por um erro de unidade, corrigido) e "
+            "contra as ~38 mil do PPO no mesmo orçamento. O paper treina 250 M passos e "
+            "compra ~293 mil. Subir a `SPI` custa computação, **não** passos de ambiente, "
+            "que é o que o contrato iguala — a Figura 15 mede 10 como melhor em amostra e "
+            "pior em tempo de parede. Os desvios declarados em relação ao paper estão em "
+            "`docs/MEME.md` §7."},
+    {
         "arquivo": "92_muzero_ablacoes.ipynb",
         "titulo": "MuZero — a oscila\u00e7\u00e3o e o peso do desenrolar",
         "modulos": ["snakeai/search/dinamica.py", "snakeai/search/mcts.py",
@@ -1686,10 +2561,104 @@ NOTEBOOKS = [
             "que `frac_pi_0` saiu no valor esperado, que \u00e9 o jeito de pegar uma chave que "
             "n\u00e3o chegou no `cfg`) e depois o treino. Compare com `07_muzero` **na mesma "
             "semente**; o `sufixo_variante` mantém os bra\u00e7os separados na arena.\n\n"
-            "1. **`normaliza_unroll`** \u2014 a hip\u00f3tese principal, e a **\u00fanica coisa "
-            "que o Ap\u00eandice G manda fazer e o reposit\u00f3rio n\u00e3o faz**. \u00c9 de gra\u00e7a: "
-            "mesmo custo por atualiza\u00e7\u00e3o. Se voc\u00ea s\u00f3 tem uma execu\u00e7\u00e3o, \u00e9 esta.\n"
-            "2. **`reuso_do_paper`** ou os **`reanalise_*`** \u2014 8 \u00e9pocas \u00d7 256 sobre 1.024 "
+            "0. **`apendice_h_f`** \u2014 **o bra\u00e7o pr\u00e9-selecionado, e ele existe por causa "
+            "da aut\u00f3psia do `apendice_h`.** Aquele bra\u00e7o rodou (`unroll5_apendice_h/seed0`) "
+            "e o resultado tem duas metades opostas.\n\n"
+            "**Consertou a destila\u00e7\u00e3o, e por larga margem.** A rede pura foi de 49,26 para "
+            "**69,73**, `perda_pi` caiu de 3,09 para **0,56**, `perda_v` de 0,194 para 0,046, e o "
+            "`melhor` passou a ser o `last` \u2014 a oscila\u00e7\u00e3o de 33 a 66 que motivou este "
+            "notebook **desapareceu**. A hip\u00f3tese do \u00a72.31 estava certa e est\u00e1 fechada.\n\n"
+            "**E n\u00e3o ligou a busca.** Com busca: **68,09**. Sem: **69,73**. Como `g` agora "
+            "viaja no checkpoint, deu para abrir a \u00e1rvore de uma execu\u00e7\u00e3o real pela primeira "
+            "vez, e o diagn\u00f3stico n\u00e3o \u00e9 or\u00e7amento de busca:\n\n"
+            "| medida | valor |\n|---|---:|\n"
+            "| a busca troca a a\u00e7\u00e3o do prior em | **0,73%** dos lances |\n"
+            "| KL entre a pol\u00edtica de visitas e o prior | **0,015** nats |\n"
+            "| ramifica\u00e7\u00e3o m\u00e9dia da \u00e1rvore (de 3 poss\u00edveis) | **1,42** |\n"
+            "| profundidade da varia\u00e7\u00e3o principal, 24 sims | **11,0** plies |\n"
+            "| o mesmo, com `c_puct` de 1,5 a **12** | **n\u00e3o muda nada** |\n\n"
+            "A \u00e1rvore \u00e9 uma **corrente**, n\u00e3o uma \u00e1rvore: gasta as 24 simula\u00e7\u00f5es descendo "
+            "11 plies numa linha s\u00f3 \u2014 o dobro do `unroll = 5` em que `g` foi treinado. E "
+            "`c_puct` \u00e9 inerte porque ele multiplica **todos** os termos de explora\u00e7\u00e3o "
+            "igualmente; quando o Q n\u00e3o carrega informa\u00e7\u00e3o, o PUCT degenera em amostrar o "
+            "prior, e a\u00ed n\u00e3o h\u00e1 constante que salve.\n\n"
+            "**Por que o Q n\u00e3o carrega informa\u00e7\u00e3o**, medido no mesmo checkpoint:\n\n"
+            "| | letal | segura | margem |\n|---|---:|---:|---:|\n"
+            "| Q **real** (do simulador) | \u22121,00 | 13,38 | **14,38** |\n"
+            "| Q que o modelo **imagina** | 13,13 | 13,24 | **0,11** |\n\n"
+            "Compress\u00e3o de **127\u00d7**, e correla\u00e7\u00e3o de **0,084** entre os dois. Seguir o "
+            "argmax desse Q, sem \u00e1rvore nenhuma, morre **31\u00d7 mais** que seguir o prior "
+            "(uma morte a cada 183 passos contra uma a cada 5.760). A busca n\u00e3o est\u00e1 "
+            "desligada: ela est\u00e1 **corretamente ignorando** um Q que \u00e9 ru\u00eddo.\n\n"
+            "**E a culpa n\u00e3o \u00e9 da din\u00e2mica.** `g` separa as tr\u00eas a\u00e7\u00f5es no latente melhor "
+            "que a pr\u00f3pria realidade (dist\u00e2ncia 11,64 contra 7,58 dos estados reais). A "
+            "informa\u00e7\u00e3o est\u00e1 l\u00e1 \u2014 quem n\u00e3o consegue l\u00ea-la \u00e9 a **cabe\u00e7a escalar**. Uma "
+            "cabe\u00e7a treinada com erro quadr\u00e1tico **regride para a m\u00e9dia** de um alvo "
+            "bimodal e raro: a\u00e7\u00f5es letais s\u00e3o 5,7% das transi\u00e7\u00f5es, a m\u00e9dia condicional \u00e9 "
+            "12,6, e o modelo prev\u00ea 13,13 para a letal. Ele n\u00e3o est\u00e1 errando: est\u00e1 "
+            "acertando a m\u00e9dia, que \u00e9 exatamente o que o MSE pede.\n\n"
+            "\u00c9 isto que o **Ap\u00eandice F** conserta, e o paper nunca fez regress\u00e3o escalar: "
+            "entropia cruzada sobre um suporte discreto p\u00f5e massa em \u22121 **e** em +13 ao "
+            "mesmo tempo. O dimensionamento importa e o `categorico` antigo n\u00e3o servia: 121 "
+            "\u00e1tomos com `symlog` d\u00e3o **1,02** de resolu\u00e7\u00e3o real perto de V = 13,4, mais "
+            "grosso que o sinal. O paper usa 601 \u00e1tomos em [\u2212300, 300] com `h`, "
+            "espa\u00e7amento 0,0555; com `teto_suporte = 60`, **249 \u00e1tomos em `h` d\u00e3o "
+            "0,05541** \u2014 o espa\u00e7amento do paper \u2014 e 0,42 de resolu\u00e7\u00e3o real. `hf_symlog` e "
+            "`hf_121` atribuem a transforma\u00e7\u00e3o e o dimensionamento.\n\n"
+            "E fecha a hist\u00f3ria da quimera: `coef_valor = 0,25` \u00e9 o peso que o Ap\u00eandice H "
+            "d\u00e1 a uma cabe\u00e7a de **entropia cruzada**. Aplic\u00e1-lo a uma cabe\u00e7a de erro "
+            "quadr\u00e1tico, cuja perda vive em 0,05 em vez de ~5, era mais uma coluna trocada.\n\n"
+            "**O teto que nem isso remove.** Mesmo com a recompensa perfeita, o Q imaginado "
+            "de uma a\u00e7\u00e3o letal seria `\u22121 + \u03b3\u00b7V \u2248 12,4` contra 13,4 da segura: margem **1,0** "
+            "contra as **14,4** reais. Os outros 13,4 vêm de o epis\u00f3dio **acabar**, e a "
+            "`DinamicaAprendida` n\u00e3o prev\u00ea termina\u00e7\u00e3o \u2014 \u00e9 o MuZero do paper. Ent\u00e3o o "
+            "Ap\u00eandice F sobe a margem de 0,11 para ~1,0 (9\u00d7) e para a\u00ed. Ver a se\u00e7\u00e3o final "
+            "do `docs/BUSCA_DEGENERADA.md`.\n"
+            "0b. **`apendice_h_f_cont`** \u2014 o mesmo, **mais a cabe\u00e7a de termina\u00e7\u00e3o**, "
+            "e este \u00e9 o \u00fanico bra\u00e7o do notebook que **n\u00e3o \u00e9 o MuZero do paper** \u2014 leva "
+            "marca `+cont` na variante por isso. Ele vai atr\u00e1s dos 14\u00d7 que o Ap\u00eandice F "
+            "n\u00e3o fecha: dos 14,38 de margem real entre morrer e sobreviver, **13,38 v\u00eam de "
+            "o epis\u00f3dio acabar**, n\u00e3o da recompensa de \u22121.\n"
+            "   O `MCTS` n\u00e3o muda uma linha \u2014 ele j\u00e1 para num n\u00f3 terminal e zera o valor "
+            "dele no backup; faltava quem dissesse `done`. E a cabe\u00e7a **sozinha n\u00e3o "
+            "conserta nada**: com 0,063% de mortes na fita, a entropia cruzada colapsa em "
+            "\"sempre continua\" (P(fim) 0,0073 na a\u00e7\u00e3o letal contra 0,0069 na segura, ordem "
+            "certa em 34,5%). O que a faz funcionar \u00e9 a **m\u00e1scara**, que o ambiente j\u00e1 "
+            "entrega de gra\u00e7a: supervisionando as tr\u00eas a\u00e7\u00f5es da raiz contra ela, a cobertura "
+            "vai aos 11,57% que a \u00e1rvore pergunta e a ordem certa vai a **100%**. `cont` e "
+            "`cont_sem_mascara` s\u00e3o o par que atribui isso, e a previs\u00e3o pr\u00e9-registrada \u00e9 "
+            "que o segundo fique inerte.\n"
+            "1. **`apendice_h`** \u2014 **a raz\u00e3o \u00e9 que o "
+            "config de hoje n\u00e3o \u00e9 o de nenhuma das duas variantes publicadas.** O paper "
+            "descreve o MuZero puro (Ap\u00eandice G) e o MuZero Reanalyse (Ap\u00eandice H), e "
+            "o `07_muzero` pega uma coluna de cada: as **2,0 amostras por estado** e o "
+            "`coef_valor = 0,25` s\u00e3o do Reanalyse; o `n_step = 10`, o sorteio uniforme e "
+            "a aus\u00eancia de rede alvo s\u00e3o do MuZero puro. O Ap\u00eandice H \u00e9 expl\u00edcito em "
+            "que os n\u00fameros andam juntos \u2014 o re\u00faso subiu de 0,1 para 2,0 **e** "
+            "*\"several other hyperparameters were adjusted \u2014 primarily to increase "
+            "sample reuse and avoid overfitting of the value function\"*. Re\u00faso alto sem "
+            "alvo fresco \u00e9 a metade cara do Reanalyse sem a metade que a justifica: cada "
+            "amostra \u00e9 treinada 20\u00d7 mais que no MuZero puro, contra um alvo de visitas "
+            "produzido por uma rede `g` de dezenas de itera\u00e7\u00f5es atr\u00e1s. Este bra\u00e7o "
+            "fecha a coluna: `n_step = 5`, `per = 1`, `reanalise = 0,80`, "
+            "`rede_alvo = 25` e `normaliza_unroll`.\n"
+            "   Os cinco `h_sem_*` s\u00e3o ele **menos uma pe\u00e7a de cada vez** \u2014 sem eles o "
+            "`apendice_h` muda cinco coisas ao mesmo tempo e n\u00e3o atribui nada. Rode-os "
+            "depois, e s\u00f3 se o `apendice_h` ganhar do controle.\n"
+            "2. **`normaliza_unroll`** \u2014 a hip\u00f3tese barata, e a que isola **uma** "
+            "coisa que o Ap\u00eandice G manda fazer e o reposit\u00f3rio n\u00e3o fazia. \u00c9 de gra\u00e7a: "
+            "mesmo custo por atualiza\u00e7\u00e3o. Se voc\u00ea quer uma execu\u00e7\u00e3o s\u00f3 e ela precisa "
+            "atribuir em vez de vencer, \u00e9 esta \u2014 e ela tamb\u00e9m j\u00e1 rodou: "
+            "`muzero/unroll5_normaliza_unroll/seed0` fechou em 42,70, abaixo do "
+            "controle, com a busca em 60,45 contra 58,02. Uma semente n\u00e3o decide, mas "
+            "\u00e9 a evid\u00eancia de que o peso sozinho n\u00e3o fecha o v\u00e3o.\n"
+            "3. **`apendice_g`** \u2014 a outra sa\u00edda, e a barata: em vez de sustentar o "
+            "re\u00faso com alvo fresco, **sair dele**. `epochs_por_iter = 1` d\u00e1 0,125 "
+            "amostras por estado, que \u00e9 o 0,1 do MuZero puro, e a\u00ed alvo velho deixa de "
+            "ser problema porque cada amostra \u00e9 vista uma vez. Custa or\u00e7amento de "
+            "gradiente (\u00a72.1), e a previs\u00e3o pr\u00e9-registrada \u00e9 que ele **perde** para o "
+            "`apendice_h`: 4.900 atualiza\u00e7\u00f5es j\u00e1 foram medidas como pouco aqui.\n"
+            "4. **`reuso_do_paper`** ou os **`reanalise_*`** \u2014 8 \u00e9pocas \u00d7 256 sobre 1.024 "
             "passos novos d\u00e3o **2,0 amostras por estado**. O paper usa 0,1 no MuZero puro "
             "e sobe para 2,0 s\u00f3 no **Reanalyse** (Ap\u00eandice H) \u2014 que refaz a busca com a "
             "rede atual em 80% das atualiza\u00e7\u00f5es e usa rede alvo para o bootstrap. "
@@ -1704,7 +2673,7 @@ NOTEBOOKS = [
             "onde o la\u00e7o domina e a largura \u00e9 quase de gra\u00e7a, `reanalise_80` custa quase "
             "o mesmo que `reanalise_25`: v\u00e1 direto ao n\u00famero do paper. `reanalise_sims` \u00e9 "
             "o bot\u00e3o de custo l\u00e1, e \u00e9 desvio do paper.\n"
-            "3. **`unroll10_normalizado`** \u2014 o desenrolar longo sem diluir o passo 0.\n\n"
+            "5. **`unroll10_normalizado`** \u2014 o desenrolar longo sem diluir o passo 0.\n\n"
             "**`coef_valor_1` caiu de prioridade, e a corre\u00e7\u00e3o \u00e9 minha.** Eu o propus "
             "argumentando que `perda_v \u2248 0,19` em `symlog` vira uma banda de "
             "`[6,7; 17,5]` na escala real, e que valor ruidoso produz alvo de visitas "
@@ -2060,6 +3029,20 @@ NOTEBOOKS = [
             "### Como ler o resultado\n\n"
             "| se… | a leitura é… |\n"
             "|---|---|\n"
+            "| `fiel_ao_paper` sai da banda [24,8 – 61,4] | pelo menos um dos três "
+            "desvios era o problema; rode `H1`/`H2`/`H3` para saber qual |\n"
+            "| `H1_troncos_livres` recupera o orçamento **e** o score | a Assumption 1 "
+            "não era detalhe: três cabeças num tronco só brigam, e a briga custava metade "
+            "das atualizações |\n"
+            "| `H1` recupera o orçamento e **não** o score | o conflito de gradiente era "
+            "real mas não era o gargalo — e aí o orçamento nunca foi a história |\n"
+            "| `H2_novidade` > `bala_de_prata` | o `RS` como shaping era o erro: guiar não "
+            "é explorar, e a população precisa de diversidade de *objetivo*, não de guia |\n"
+            "| `H3_populacao_de_bandits` reduz a variância entre execuções | o bandit único "
+            "era ponto único de falha — foi qual braço ele fixou que separou 61,35 de "
+            "24,82 na mesma semente |\n"
+            "| nada sai da banda | o LBC não transfere para este domínio, e aí a linha da "
+            "arena é essa, com a variância como manchete |\n"
             "| `bala_lr_menor` recupera o orçamento e ganha | passo menor comprou passos, "
             "como já tinha acontecido de 3e-4 para 1e-4 |\n"
             "| `bala_lr_menor` **não** recupera o orçamento | o passo não é o gargalo; "
@@ -2116,6 +3099,129 @@ NOTEBOOKS = [
                   "para **treinar**, em rollouts imaginados. symlog, two-hot, KL "
                   "balanceada e free bits são o que dispensam ajuste por ambiente. "
                   "É o mais caro por passo de ambiente — comece com `dreamer_tiny`.",
+    },
+    {
+        "arquivo": "91_dreamerv3_ablacoes.ipynb",
+        "titulo": "DreamerV3 — o que sobrou do paper",
+        "modulos": ["snakeai/memory/sequencia.py", "snakeai/nets/dreamer.py",
+                    "snakeai/agents/dreamerv3.py"],
+        "agente": "DreamerV3",
+        "config": "DreamerV3Config",
+        "param_braco": "dreamer",
+        "resumo":
+            "Este notebook **acrescenta** fidelidade ao padrão, como o "
+            "`92_muzero_ablacoes` — e ao contrário do `93_alphazero_ablacoes`, que "
+            "remove. O `09_dreamerv3` já é a versão consertada: a comparação linha a "
+            "linha com a implementação de referência em TF/Keras "
+            "([`sven1977/dreamer_v3`](https://github.com/sven1977/dreamer_v3)) achou "
+            "seis desvios, e corrigi-los levou a curva de **36,98 para 64,37** — de "
+            "último colocado da arena para o meio da tabela. O que sobra são quatro "
+            "itens do paper que ficaram de fora, e dois eixos de orçamento que são "
+            "desvio declarado.\n\n"
+            "---\n\n"
+            "### O que a execução de 64,37 deixou em aberto\n\n"
+            "| | 1 M | 2 M | 3 M | 4 M | 4,5 M | 4,75 M | 5 M |\n"
+            "|---|---|---|---|---|---|---|---|\n"
+            "| **eval** | 27,37 | 43,07 | 51,68 | 54,07 | 62,39 | **64,89** | 64,37 |\n\n"
+            "O último milhão rende **+10,3 pontos** — quase o dobro dos +5,2 da execução "
+            "anterior — e não dobra. A curva continua limitada por otimização, não por "
+            "convergência, e é por isso que `razao32` está na lista mesmo não sendo um "
+            "item de fidelidade.\n\n"
+            "### `clip1000` — o único braço com medida direta\n\n"
+            "A referência clipa a **norma global** do modelo do mundo em `1000` e a do "
+            "ator e do crítico em `100` (`run_experiment.py:246-250`). Aqui os três "
+            "usavam 100, herdado de quando o `clipnorm` do Keras era por tensor e o "
+            "limite estava inativo — trocar para norma global ligou o limite e deixou o "
+            "número errado. Medido no tamanho de lote do contrato, 24 atualizações:\n\n"
+            "| rede | mín | mediana | máx | acima de 100 |\n"
+            "|---|---:|---:|---:|---:|\n"
+            "| modelo do mundo | 277,5 | **384,1** | 648,6 | **100%** |\n"
+            "| ator | 0,1 | 0,2 | 0,3 | 0% |\n"
+            "| crítico | 1,4 | 2,6 | 3,7 | 0% |\n\n"
+            "Ou seja: **todo** passo do modelo do mundo sai escalado por ~0,26, e o ator "
+            "e o crítico nunca chegam perto do limite deles. A partir desta versão o "
+            "registro grava `norma_modelo`, `norma_ator` e `norma_critico` — a norma "
+            "**antes** do corte —, então a próxima execução responde isso sozinha.\n\n"
+            "### `latente32x32` — o braço caro\n\n"
+            "Na referência o latente é **32 × 32 em todos os tamanhos regulares**, de "
+            "XXS a XL (`utils/model_dimensions.py`); só `h`, a largura densa e o "
+            "multiplicador da CNN escalam. O `dreamer_small` daqui encolheu o latente "
+            "junto com o resto, para 16 × 16. Isto sai de 256 para 1.024 dimensões de "
+            "`z` e leva `dim_estado` de 512 para 1.280 — mais caro que os outros três "
+            "somados, e o único que muda a contagem de parâmetros.\n\n"
+            "### O que **não** está aqui, e por quê\n\n"
+            "Três desvios ficaram de fora de propósito, porque cada um tem uma medição "
+            "deste repositório por trás e reverter seria desfazer um conserto: a "
+            "verossimilhança **Bernoulli** nos três canais binários (acerto do canal de "
+            "comida de 1,2% para 78%), as cabeças de recompensa e continuação "
+            "**condicionadas à ação** (o ambiente congela a cabeça na morte, e a "
+            "observação terminal é idêntica à anterior), e o encoder **sem stride** "
+            "(num 10×10, subamostrar apaga o tabuleiro). Estão em "
+            "[`docs/DREAMERV3.md`](https://github.com/voaneves/snake-arena/blob/main/"
+            "docs/DREAMERV3.md) §7.2.\n\n"
+            "Comparar sempre com `09_dreamerv3` na **mesma semente**.",
+    },
+    {
+        "arquivo": "14_asingd.ipynb",
+        "titulo": "ASINGD — gradiente natural sem inverter nada",
+        "modulos": ["snakeai/kfac.py", "snakeai/agents/ppo.py", "snakeai/agents/a2c.py",
+                    "snakeai/agents/acktr.py", "snakeai/agents/asingd.py"],
+        "agente": "ASINGD",
+        "config": "ASINGDConfig",
+        "resumo": "O terceiro degrau da família de segunda ordem deste repositório, e o "
+                  "primeiro que não paga `O(d³)`. O `08_acktr` inverte `A` e `G` por "
+                  "Cholesky; o `12_acektr` as decompõe em autovetores com `eigh`. O "
+                  "SINGD (Lin et al., ICML 2024, [arXiv:2312.05705]"
+                  "(https://arxiv.org/abs/2312.05705)) **não faz nem uma coisa nem "
+                  "outra**: ele guarda os fatores da inversa, `K Kᵀ ≈ (A + λI)⁻¹` e "
+                  "`C Cᵀ ≈ (G + λI)⁻¹`, e os move no espaço tangente logarítmico da "
+                  "álgebra de Lie das matrizes de precisão, onde a inversão vira uma "
+                  "subtração:\n\n"
+                  "```\n"
+                  "K ← K (I - β₁ m_K)      Δ = K (Kᵀ ∇W C) Cᵀ\n"
+                  "C ← C (I - β₁ m_C)\n"
+                  "```\n\n"
+                  "Parentetizado assim, o passo natural é quatro produtos matriciais e "
+                  "nenhuma fatoração. Como não há decomposição a amortizar, o padrão "
+                  "aqui é `inv_every=1` — os fatores nunca ficam velhos, que é "
+                  "exatamente a queixa que o `12_acektr` levou três execuções para "
+                  "diagnosticar (`docs/EKFAC.md` §3.2).\n\n"
+                  "**Duas coisas que o K-FAC não tem.** A primeira é invariância de "
+                  "escala: `(cA) ⊗ (G/c)` é a mesma aproximação, mas o amortecimento "
+                  "estático `λI` do K-FAC deforma os dois lados de forma desigual. O "
+                  "SINGD acopla os traços (`Tr(H_C) H_K`, `Tr(H_K) H_C`) e amortece com "
+                  "`c² = λ Tr(CᵀC)`, o que torna a atualização estritamente invariante. "
+                  "Desacoplar esses traços é o `singd_mode='ikfac'`, e o Teorema 1 do "
+                  "paper prova que ele recupera o K-FAC amortecido a menos de `O(β₁²)` "
+                  "— K-FAC bit a bit, sem inverter nada. A segunda é estrutura: o espaço "
+                  "tangente é fechado sob produto, então `structure='diag'` sai em "
+                  "`O(d_in + d_out)` de memória (gradiente natural com a pegada do AdamW) "
+                  "e `'tril'` em metade da densa. Os três presets estão em "
+                  "`ASINGDConfig.diagonal()`, `.triangular()` e `.ikfac()`.\n\n"
+                  "**O que ele herda, e por que isso importa para a comparação.** Tudo o "
+                  "mais é o `08_acktr` sem uma vírgula de diferença: mesmo A2C, mesmo "
+                  "GAE(λ), mesma região de confiança `η = min(lr_max, √(2·kl_max/Δᵀ∇))` "
+                  "e a mesma calibração debiasada da KL que o ACEKTR validou "
+                  "(`kl_cal_debias=True`, `kl_fator_inicial=15`). A única troca é o "
+                  "pré-condicionador — é isso que faz a diferença entre as três curvas "
+                  "medir curvatura, e não implementação.\n\n"
+                  "**O que as três sementes deram.** `asingd/resnet_small` fechou em "
+                  "**82,42 · 74,06 · 66,66** (média 74,38) contra 79,53 do ACKTR e 78,77 "
+                  "do ACEKTR — dentro da faixa das outras duas, e com a **mesma fome "
+                  "residual** (0,5% · 0,5% · 1,1%), que é o sinal de que a região de "
+                  "confiança continua fazendo o trabalho dela. A dispersão é o assunto: "
+                  "a semente 0 encheu 64,9% dos tabuleiros e a semente 2, nenhum, com "
+                  "score médio 15 pontos abaixo. O passo no espaço de Lie é normalizado "
+                  "por `β / max(1, ‖m‖_∞)` justamente para não explodir, e nenhuma das "
+                  "três divergiu; o que separa as pontas é onde a política parou, não a "
+                  "estabilidade do pré-condicionador.\n\n"
+                  "**Dois números para olhar antes do score.** `singd_norma_k` e "
+                  "`singd_norma_c` são as normas médias dos fatores da inversa: elas "
+                  "crescem enquanto a curvatura medida encolhe, e travar as duas perto "
+                  "do valor inicial `λ^(-1/4)` significa que `lr_cov` está pequeno "
+                  "demais para os fatores saírem do lugar. `kl_entregue` é a mesma da "
+                  "família — se ela descolar do `kl_max` pedido, o problema é a "
+                  "calibração, não o SINGD. Ver `docs/SINGD.md`.",
     },
 ]
 
@@ -2190,6 +3296,12 @@ def _code(texto, titulo=None):
 
 
 def monta_notebook(spec, usuario="voaneves", repo="snake-arena"):
+    #: O tronco que o `@param REDE` nasce escolhendo. `resnet_small` para doze dos treze —
+    #: é o eixo de comparação do repositório. O MEME e o DreamerV3 rodam o tronco **deles**
+    #: no braço principal, porque nos dois o tronco é parte do algoritmo: o `C1` do MEME é
+    #: uma NFNet sem camadas de normalização, e trocá-la pelo tronco do contrato apagaria
+    #: um dos sete consertos que o paper mede.
+    #:
     #: Linhas de configuração específicas de uma variante — o que faz o `98` ser o `08`
     #: com uma chave a mais, em vez de um agente novo. `""` para todos os outros.
     extra = spec.get("extra_cfg", "")
@@ -2301,7 +3413,7 @@ qualquer outra coisa e diz o motivo.
 """),
         _code(f"""SEMENTE = 0        # @param {{type:"integer"}}
 PASSOS = 5000000   # @param {{type:"integer"}}
-REDE = "resnet_small"  # @param ["resnet_tiny", "resnet_small", "resnet_base", "cnn_rainbow", "cnn_alphazero", "cnn_vgg", "cnn_vgg_dropout", "cnn_vgg_sem_pool"]{braco_param}
+REDE = "{spec.get('rede_padrao', 'resnet_small')}"  # @param ["resnet_tiny", "resnet_small", "resnet_base", "nfnet_tiny", "nfnet_small", "nfnet_base", "cnn_rainbow", "cnn_alphazero", "cnn_vgg", "cnn_vgg_dropout", "cnn_vgg_sem_pool"]{braco_param}
 
 # Armazenamento: nada para configurar. Detecta Colab, Kaggle ou máquina local e escolhe a
 # pasta que **persiste** em cada um — Drive, /kaggle/working ou o diretório atual. Se a
@@ -2437,14 +3549,17 @@ _COM_MEMORIA = hasattr(agente.politica(), "apos_passo")
 if _COM_MEMORIA:
     print("política com memória: TFLite exportado, paridade de ação não conferida")
 
+# O destino é a **pasta da execução**, e não uma pasta de trabalho ao lado. Ver a nota
+# "Onde ficou o resultado", abaixo: `runs/<algo>/<variante>/seed<N>/` é o repositório de
+# resultados daquela execução, e o que não estiver lá não existe para quem a receber.
 relatorios["last"] = export_model(
-    agente.model, out_dir=os.path.join(PASTA, "export", "last"),
+    agente.model, out_dir=os.path.join(PASTA_EXECUCAO, "export", "last"),
     validar=not _COM_MEMORIA)
 
 _melhor = agente.modelo_melhor()
 if _melhor is not None:
     relatorios["best"] = export_model(
-        _melhor, out_dir=os.path.join(PASTA, "export", "best"),
+        _melhor, out_dir=os.path.join(PASTA_EXECUCAO, "export", "best"),
         validar=not _COM_MEMORIA)
 
 print(json.dumps(relatorios, indent=2, ensure_ascii=False))""", "Exportar"),
@@ -2459,17 +3574,30 @@ e `melhor` (o melhor checkpoint, com o passo em que apareceu). Junto vão `model
 e `modelos/best.keras` — a pasta é autossuficiente, quem a recebe consegue rodar o agente
 sem depender de nada que ficou nesta máquina.
 
-O que **não** entra ali é o `export/`: o TFLite é derivado desses mesmos `.keras`, e tê-lo
-dentro da pasta da execução punha o mesmo modelo em três formatos numa pasta que se
-versiona e se compartilha. Ele fica em `PASTA/export`, ao lado dos checkpoints.
+**Tudo o que a execução produziu está nessa pasta**, e isso inclui o `export/` com o
+TFLite. Houve uma versão deste notebook em que ele ficava de fora, com o argumento de que
+o `.tflite` é derivado dos mesmos `.keras` e duplicá-lo punha o mesmo modelo em três
+formatos numa pasta que se versiona. O argumento estava errado no que importa: a pasta da
+execução é o **registro** daquele resultado, e um artefato guardado noutro lugar é um
+artefato perdido — some no fim da sessão do Kaggle, não entra no `.zip`, não chega a quem
+recebe a pasta. Duplicação de bytes se resolve com `.gitignore`; artefato perdido, não.
 
 Sobre versionar isso no GitHub: o registro vai (`history.json`, `curva.png` e os GIFs), os
-**pesos não**. Um `.keras` vai de 0,8 MB (`resnet_small`) a 6,7 MB (`cnn_rainbow` com dueling
+**pesos não** — nem os `.keras`, nem os `.tflite`. Um `.keras` vai de 0,8 MB (`resnet_small`) a 6,7 MB (`cnn_rainbow` com dueling
 e C51), e a arena inteira passa de 100 MB só de modelo — binário em git **nunca some do
 histórico**, então cada re-execução deixaria mais uma cópia lá para sempre. O `.gitignore` já
 tira `runs/**/*.keras` e `runs/**/*.npz`; o lugar deles é um *Release* do GitHub, que é feito
 para binário e não entra no clone. Os arquivos continuam na sua pasta — o que muda é só o que
 o git carrega.
+
+    runs/<algo>/<variante>/seed<N>/
+    ├── history.json          curva, config, `final`, `melhor`, procedência
+    ├── README.md             o model card: o que tem aqui e como conferir
+    ├── curva.png
+    ├── episodio_s{7,21,42}.gif
+    ├── modelos/              `{last,best}.keras` + `.npz` (pesos extras e otimizadores)
+    │                         + `.json` (passo, curva, estado do agente)
+    └── export/{last,best}/   `.tflite` fp16/int8 + o relatório de paridade
 """),
         _code("""CAMINHO_REGISTRO = registro.save(skip_validation=True)
 print("registro:", CAMINHO_REGISTRO)
@@ -2510,12 +3638,16 @@ A entrega muda com a plataforma, e o `.zip` existe nos dois casos:
 
 PASTA_EXECUCAO = os.path.dirname(CAMINHO_REGISTRO)
 
-# A pasta da execução guarda **só** o que a arena precisa: `history.json`, `curva.png`, os
-# GIFs e `modelos/` com os `.keras`. O `export/` (TFLite fp16/int8) fica em `PASTA/export`
-# e não é copiado para cá — ele é derivado dos mesmos pesos que já estão em `modelos/`, e
-# duplicá-lo aqui punha o mesmo modelo em três formatos dentro de `runs/`, que é a pasta
-# que se versiona e se manda para os outros. Quem precisar do `.tflite` pega em
-# `PASTA/export`; para voltar ao comportamento antigo basta um `shutil.copytree` aqui.
+# O `.zip` é a pasta da execução inteira, e nada é montado aqui: `history.json`,
+# `README.md`, `curva.png`, os GIFs, `modelos/` e `export/` já foram escritos lá pelas
+# células acima. Esta célula só empacota. Se algo que você esperava não estiver no `.zip`,
+# o defeito é na célula que devia ter escrito na pasta — não aqui.
+#
+# O `README.md` é o caso que quase deu errado: ele nasce dentro de `registro.save()`, e o
+# inventário dele sai de um `os.walk` da pasta. Se a última gravação fosse a primeira — a
+# que abre a pasta —, ele listaria uma pasta sem GIF e sem `export/`. Quem o deixa correto
+# é a célula "Conferir o contrato", que chama `registro.save()` **depois** do export; não
+# mude essa ordem sem olhar aqui.
 _nome = "_".join([registro.record.algo, registro.record.variant,
                   f"seed{registro.record.seed}"])
 ZIP = shutil.make_archive(os.path.join(PASTA, _nome), "zip", PASTA_EXECUCAO)

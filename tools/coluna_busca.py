@@ -78,6 +78,36 @@ def _classe_e_config(algo):
     raise SystemExit(f"nenhum agente com algo={algo!r} em snakeai.agents")
 
 
+def _carrega_npz(ag, caminho):
+    """Pesos das redes extras (`modelos_extra`) a partir de um `.npz` avulso.
+
+    Espelha `AgentBase._carregar_extra`, mas lendo de um caminho dado em vez do
+    `ckpt_dir/<algo>_<tag>.npz`: dentro da pasta de uma execução o arquivo se chama
+    `<tag>.npz`, porque `copiar_modelos` o renomeia. Atribui com `assign`, preservando a
+    identidade das variáveis — trocar os objetos invalidaria as `tf.function` da busca.
+    """
+    import numpy as np                                            # noqa: PLC0415
+
+    extras = ag.modelos_extra()
+    if not extras or not os.path.exists(caminho):
+        return False
+    with np.load(caminho) as dados:
+        faltando = []
+        for nome, m in extras.items():
+            for i, v in enumerate(m.weights):
+                chave = f"{nome}/{i}"
+                if chave in dados:
+                    v.assign(dados[chave])
+                else:
+                    faltando.append(chave)
+    if faltando:
+        raise SystemExit(
+            f"{caminho} não tem {len(faltando)} pesos que este config pede "
+            f"(o primeiro é {faltando[0]!r}). O `.npz` foi gravado por outra "
+            "arquitetura — confira `net`, `n_suporte` e `board_size` no registro.")
+    return True
+
+
 def _carrega_pesos(ag, caminho):
     """Pesos no lugar, preservando a arquitetura já construída.
 
@@ -137,13 +167,22 @@ def main(argv=None):
             raise SystemExit(f"não achei {keras_path}")
         if not hasattr(ag, "avaliar_com_busca"):
             raise SystemExit(f"{rec['algo']} não busca na hora de agir — a coluna não se aplica")
-        if rec["algo"] == "muzero":
-            raise SystemExit(
-                "o `modelos/<tag>.keras` do MuZero é só `h`+`f` compostos, e a árvore "
-                "percorre `g` — a busca não dá para reconstruir dele. Passe "
-                "`--checkpoints <pasta>` apontando para onde estão "
-                "`muzero_<tag>_h.keras`, `_g` e `_f`.")
-        _carrega_pesos(ag, keras_path)
+        # O `.keras` do MuZero é `h`+`f` **compostos** — serve para a política pura e não
+        # para a árvore, que percorre `g`. Os três pesos viajam no `.npz` ao lado, desde o
+        # conserto de `MuZero.modelos_extra`. Execuções gravadas antes dele não têm o
+        # arquivo, e para essas a coluna é irrecuperável: `g` morreu com a sessão.
+        npz_path = os.path.join(os.path.dirname(keras_path), f"{a.modelo}.npz")
+        if ag.modelos_extra():
+            if not _carrega_npz(ag, npz_path):
+                raise SystemExit(
+                    f"não achei {npz_path}, e sem ele a busca do {rec['algo']} não dá "
+                    "para reconstruir: o `.keras` da pasta é só a política pura. Se esta "
+                    "execução é anterior ao conserto de `modelos_extra`, `g` só existiu "
+                    "em `cfg.ckpt_dir` e não sobreviveu à sessão de treino — passe "
+                    "`--checkpoints <pasta>` se você ainda tiver aquela pasta, ou "
+                    "retreine com o pacote atual.")
+        else:
+            _carrega_pesos(ag, keras_path)
         ag.on_model_reloaded()
 
     sims = a.sims or [ag.cfg.sims_avaliacao]

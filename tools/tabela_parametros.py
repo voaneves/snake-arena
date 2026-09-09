@@ -58,21 +58,26 @@ ALGORITMOS = [
     ("10_lbc", "LBC", "LBCConfig"),
     ("11_soap", "SOAP", "SOAPConfig"),
     ("12_acektr", "ACEKTR", "ACEKTRConfig"),
+    ("13_meme", "MEME", "MEMEConfig"),
+    ("14_asingd", "ASINGD", "ASINGDConfig"),
 ]
 
 #: Campos encolhidos só para o agente **caber na memória** ao ser construído: o replay do
-#: DQN aloca `memory_size × board² × canais` de uma vez. Nenhum deles entra em construtor
+#: DQN aloca `memory_size × board² × canais` de uma vez. O 256 não é arbitrário: nos
+#: agentes de sequência `memory_size` é a capacidade **por ambiente**, e abaixo de
+#: `trace_length + replay_period` (120 no MEME) nem uma janela caberia. Nenhum deles entra em construtor
 #: de rede nenhum — a arquitetura sai de `board_size`, `net`, `canais` e das flags — então
 #: o número contado é o da configuração padrão. `_confere_que_nao_muda_a_rede` prova isso
 #: em vez de pedir confiança.
-ENCOLHER = {"num_envs": 2, "memory_size": 64, "total_steps": 32, "warmup_steps": 0,
+ENCOLHER = {"num_envs": 2, "memory_size": 256, "total_steps": 32, "warmup_steps": 0,
             "batch_size": 8, "eval_episodes": 2, "eval_envs": 2, "salvar_gif": False,
             "salvar_grafico": False}
 
 #: Os campos que **de fato** definem a rede. Se um destes aparecesse em `ENCOLHER`, o
 #: número publicado seria de outra arquitetura.
 DA_REDE = {"board_size", "net", "canal_fome", "largura_densa", "dueling", "noisy",
-           "n_atoms", "n_politicas", "n_opcoes", "n_bins", "preset", "unroll"}
+           "n_atoms", "n_politicas", "n_opcoes", "n_bins", "preset", "unroll",
+           "largura", "n_blocos", "rnd_dim", "ap_dim"}
 
 
 def _confere_que_nao_muda_a_rede():
@@ -129,6 +134,15 @@ def _params(modelo):
 #: linhas.
 SUFIXO_ALVO = "_alvo"
 
+#: Redes de `modelos_extra()` que são **cópias de `self.model`**, por agente. O MEME é o
+#: único hoje, e por um motivo que vale escrever: `self.model` dele são os *pesos de
+#: avaliação* — a média móvel exponencial da rede online com `η_eval = 0,995` da Tabela 2 —
+#: porque é ele que joga, é ele que vai para o `.keras` da pasta da execução e é dele o
+#: número da arena. Quem recebe o gradiente é a `online`, e o `alvo` é o centro da região de
+#: confiança. As três têm a mesma arquitetura; somá-las contaria a mesma capacidade três
+#: vezes, que é exatamente o que a regra do `SUFIXO_ALVO` já impede no Dreamer.
+COPIAS_DE_MODEL = {"meme": ("online", "alvo")}
+
 
 def _extras(ag):
     """O que o agente treina além de `self.model`, sem contar rede-alvo.
@@ -147,18 +161,33 @@ def _extras(ag):
                        if id(v) not in vistos))
 
     extras = ag.modelos_extra()
+    copias = COPIAS_DE_MODEL.get(ag.algo, ())
     total = 0
     for nome, m in extras.items():
+        if nome in copias:
+            # declarada como cópia de `model`; se deixar de ser, isto acusa
+            if _params(m) != _params(ag.model):
+                raise AssertionError(
+                    f"{nome} foi declarada cópia de `model` e tem outro tamanho — "
+                    "descartá-la esconderia capacidade de verdade")
+            continue
         if not nome.endswith(SUFIXO_ALVO):
             total += _params(m)
             continue
         # o alvo só é descartável porque é cópia; se um dia deixar de ser, isto acusa
         fonte = extras.get(nome[: -len(SUFIXO_ALVO)])
-        if fonte is not None and _params(fonte) != _params(m):
+        if fonte is not None:
+            if _params(fonte) != _params(m):
+                raise AssertionError(
+                    f"{nome} não é cópia de {nome[: -len(SUFIXO_ALVO)]} — "
+                    "descartá-la esconderia capacidade de verdade")
+            continue
+        # um `*_alvo` sem fonte com o mesmo nome só pode sair da conta se for **congelado**
+        # — é o caso da rede aleatória do RND, que define o que "já foi visto" significa e
+        # nunca recebe gradiente. Uma rede treinável aqui seria capacidade escondida.
+        if m.trainable:
             raise AssertionError(
-                f"{nome} não é cópia de {nome[: -len(SUFIXO_ALVO)]} — "
-                "descartá-la esconderia capacidade de verdade"
-            )
+                f"{nome} não é cópia de ninguém e é treinável — ela é capacidade")
     return total
 
 

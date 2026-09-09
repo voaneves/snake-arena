@@ -82,12 +82,24 @@ def build_representacao(board_size=10, preset="resnet_small", nome="h"):
 
 
 def build_dinamica(board_size=10, preset="resnet_small", n_actions=N_ACTIONS,
-                   nome="g", n_suporte=0):
-    """`(estado, ação) → (estado', recompensa)`.
+                   nome="g", n_suporte=0, cabeca_cont=False):
+    """`(estado, ação) → (estado', recompensa)`, e opcionalmente `continuação`.
 
     A ação entra como **planos constantes** concatenados ao estado — um plano de uns no
     canal da ação escolhida, zeros nos outros. É o encoding do MuZero: mantém a estrutura
     convolucional e não obriga a rede a aprender um embedding.
+
+    `cabeca_cont` acrescenta uma terceira saída, um logit de "o episódio continua" — e ela
+    **não é do paper**. O MuZero não prevê terminação: em Atari o modelo aprende que morrer
+    rende a recompensa terminal e segue rolando, e isso basta porque lá a morte é um evento
+    raro no meio de um retorno grande. Em Snake é o contrário: a diferença entre o Q de uma
+    ação letal e o de uma segura é **14,38**, e **13,38 dela vem do episódio acabar** — não
+    da recompensa de −1. Um modelo sem terminação vê 0,11 dos 14,38. Ver a seção final do
+    `docs/BUSCA_DEGENERADA.md`.
+
+    A cabeça é a mesma ideia do `cont` do DreamerV3, e o `MCTS` já sabe usá-la sem uma
+    linha de mudança: ele lê `done` da dinâmica, não expande nó terminal e zera o valor
+    dele no backup. O que faltava era alguém dizer `done`.
     """
     largura, blocos = PRESETS[preset]
     s = keras.Input(shape=(board_size, board_size, largura), name="estado")
@@ -112,7 +124,19 @@ def build_dinamica(board_size=10, preset="resnet_small", n_actions=N_ACTIONS,
     # distribuição; quem lê converte por esperança. Ver §2.33.
     recompensa = layers.Dense(max(1, n_suporte), name="recompensa")(r)
 
-    return keras.Model([s, a], [novo, recompensa], name="dinamica")
+    saidas = [novo, recompensa]
+    if cabeca_cont:
+        # um logit, treinado com entropia cruzada binária. Cabeça própria e não um átomo
+        # da recompensa: continuar é uma pergunta de sim ou não, e misturá-la à regressão
+        # de recompensa faria a mesma média que já cega o modelo hoje.
+        c = layers.Conv2D(2, 1, use_bias=False, name=f"{nome}_cc")(x)
+        c = layers.GroupNormalization(groups=2, name=f"{nome}_cn")(c)
+        c = layers.Activation("relu", name=f"{nome}_ca")(c)
+        c = layers.Flatten(name=f"{nome}_cf")(c)
+        c = layers.Dense(64, activation="relu", name=f"{nome}_cd")(c)
+        saidas.append(layers.Dense(1, name="continuacao")(c))
+
+    return keras.Model([s, a], saidas, name="dinamica")
 
 
 def build_predicao(board_size=10, preset="resnet_small", n_actions=N_ACTIONS,

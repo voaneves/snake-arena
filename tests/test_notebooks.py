@@ -278,6 +278,32 @@ def test_every_notebook_is_in_the_algorithm_table(spec):
         f"{spec['arquivo']} não aparece na tabela de algoritmos do README"
 
 
+def test_every_ablation_arm_only_sets_keys_the_config_actually_has():
+    """Um braço com uma chave inventada só estoura **no Colab**, depois do núcleo carregar.
+
+    O dicionário do braço é desempacotado direto no config (`**BRACOS[BRACO]`), então uma
+    chave errada vira `TypeError: unexpected keyword argument` na célula de parâmetros — na
+    máquina de quem for rodar, não aqui. O `param_braco` já tem uma conferência de que a
+    lista e o dicionário não divergem; falta a de que as chaves existem.
+    """
+    import dataclasses  # noqa: PLC0415
+    import importlib  # noqa: PLC0415
+
+    agentes = importlib.import_module("snakeai.agents")
+    for spec in NOTEBOOKS:
+        if not spec.get("param_braco"):
+            continue
+        _, _, pre = ABLACOES[spec["param_braco"]]
+        ns = {}
+        exec(pre.split("print(")[0], ns)  # noqa: S102
+        campos = {f.name for f in dataclasses.fields(getattr(agentes, spec["config"]))}
+        for braco, kw in ns["BRACOS"].items():
+            invalidas = sorted(set(kw) - campos)
+            assert not invalidas, (
+                f"{spec['arquivo']}, braço {braco!r}: {invalidas} não são campos de "
+                f"{spec['config']}")
+
+
 def test_the_notebooks_folder_has_exactly_what_the_generator_declares():
     """Nada de notebook órfão na pasta: se está lá e o gerador não o conhece, ele não é
     verificado por nenhum teste de sincronia e vai apodrecer em silêncio."""
@@ -562,6 +588,8 @@ PAPERS = {
     "10_lbc.ipynb": "2305.05239",
     "11_soap.ipynb": "2407.18913",
     "12_acektr.ipynb": "1806.03884",
+    "13_meme.ipynb": "2209.07550",
+    "14_asingd.ipynb": "2312.05705",
 }
 
 #: Ablações deste repositório: variam **um** parâmetro de um algoritmo já implementado.

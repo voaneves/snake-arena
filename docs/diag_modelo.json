@@ -1,0 +1,419 @@
+{
+ "origem": {
+  "bancada": true,
+  "passos": 50176,
+  "net": "resnet_tiny",
+  "unroll": 5,
+  "sims_treino": 8
+ },
+ "melhoria_de_politica": [
+  {
+   "execucao": "alphazero/sims32",
+   "final": 83.314,
+   "melhor": 83.314,
+   "pontos": [
+    {
+     "passos": 1000448,
+     "prior": 51.11,
+     "busca": 75.68,
+     "ganho": 24.57
+    },
+    {
+     "passos": 2000896,
+     "prior": 70.82,
+     "busca": 92.36,
+     "ganho": 21.54
+    },
+    {
+     "passos": 3000320,
+     "prior": 76.88,
+     "busca": 92.89,
+     "ganho": 16.01
+    },
+    {
+     "passos": 4000768,
+     "prior": 82.02,
+     "busca": 94.27,
+     "ganho": 12.25
+    },
+    {
+     "passos": 5000192,
+     "prior": 83.31,
+     "busca": 94.6,
+     "ganho": 11.29
+    }
+   ]
+  },
+  {
+   "execucao": "muzero/unroll5",
+   "final": 49.256,
+   "melhor": 66.048,
+   "pontos": [
+    {
+     "passos": 1000448,
+     "prior": 34.39,
+     "busca": 31.18,
+     "ganho": -3.21
+    },
+    {
+     "passos": 2000896,
+     "prior": 58.8,
+     "busca": 53.69,
+     "ganho": -5.1
+    },
+    {
+     "passos": 3000320,
+     "prior": 33.25,
+     "busca": 59.9,
+     "ganho": 26.66
+    },
+    {
+     "passos": 4000768,
+     "prior": 48.05,
+     "busca": 59.22,
+     "ganho": 11.17
+    },
+    {
+     "passos": 5000192,
+     "prior": 49.26,
+     "busca": 58.02,
+     "ganho": 8.76
+    }
+   ]
+  },
+  {
+   "execucao": "muzero/unroll5_normaliza_unroll",
+   "final": 42.696,
+   "melhor": 62.595,
+   "pontos": [
+    {
+     "passos": 1000448,
+     "prior": 23.26,
+     "busca": 16.13,
+     "ganho": -7.14
+    },
+    {
+     "passos": 2000896,
+     "prior": 48.2,
+     "busca": 53.18,
+     "ganho": 4.98
+    },
+    {
+     "passos": 3000320,
+     "prior": 56.19,
+     "busca": 62.25,
+     "ganho": 6.06
+    },
+    {
+     "passos": 4000768,
+     "prior": 43.44,
+     "busca": 62.38,
+     "ganho": 18.94
+    },
+    {
+     "passos": 5000192,
+     "prior": 42.7,
+     "busca": 60.45,
+     "ganho": 17.75
+    }
+   ]
+  },
+  {
+   "execucao": "muzero/unroll10+num_simulations32",
+   "final": 42.223,
+   "melhor": 54.684,
+   "pontos": [
+    {
+     "passos": 1000448,
+     "prior": 1.12,
+     "busca": 2.84,
+     "ganho": 1.72
+    },
+    {
+     "passos": 2000896,
+     "prior": 18.66,
+     "busca": 32.5,
+     "ganho": 13.84
+    },
+    {
+     "passos": 3000320,
+     "prior": 45.84,
+     "busca": 48.87,
+     "ganho": 3.04
+    },
+    {
+     "passos": 4000768,
+     "prior": 34.0,
+     "busca": 48.42,
+     "ganho": 14.42
+    },
+    {
+     "passos": 5000192,
+     "prior": 42.22,
+     "busca": 49.54,
+     "ganho": 7.31
+    }
+   ]
+  }
+ ],
+ "cobertura": {
+  "pares_estado_acao": 460800,
+  "pares_letais": 53319,
+  "frac_pares_letais": 0.11571,
+  "transicoes_coletadas": 153600,
+  "coletadas_letais": 97,
+  "frac_coletadas_letais": 0.000632,
+  "becos_sem_saida": 97,
+  "razao_pergunta_treino": 183.2
+ },
+ "morte": {
+  "n": 3549,
+  "r_letal": 0.0243,
+  "r_segura": 0.0001,
+  "margem": -0.0241,
+  "acerto": 0.2513
+ },
+ "fidelidade": [
+  {
+   "k": 1,
+   "n": 2496,
+   "erro_recompensa": 0.0228,
+   "erro_valor": 0.0716,
+   "kl_politica": 0.0179,
+   "acordo_argmax": 0.9523
+  },
+  {
+   "k": 2,
+   "n": 2432,
+   "erro_recompensa": 0.0218,
+   "erro_valor": 0.0731,
+   "kl_politica": 0.03,
+   "acordo_argmax": 0.9235
+  },
+  {
+   "k": 3,
+   "n": 2368,
+   "erro_recompensa": 0.0224,
+   "erro_valor": 0.0725,
+   "kl_politica": 0.0364,
+   "acordo_argmax": 0.9105
+  },
+  {
+   "k": 4,
+   "n": 2304,
+   "erro_recompensa": 0.0241,
+   "erro_valor": 0.0692,
+   "kl_politica": 0.0422,
+   "acordo_argmax": 0.8928
+  },
+  {
+   "k": 5,
+   "n": 2240,
+   "erro_recompensa": 0.025,
+   "erro_valor": 0.0721,
+   "kl_politica": 0.0516,
+   "acordo_argmax": 0.892
+  },
+  {
+   "k": 6,
+   "n": 2176,
+   "erro_recompensa": 0.0228,
+   "erro_valor": 0.0723,
+   "kl_politica": 0.0609,
+   "acordo_argmax": 0.8438
+  },
+  {
+   "k": 7,
+   "n": 2112,
+   "erro_recompensa": 0.0187,
+   "erro_valor": 0.0804,
+   "kl_politica": 0.0928,
+   "acordo_argmax": 0.7268
+  },
+  {
+   "k": 8,
+   "n": 2048,
+   "erro_recompensa": 0.0162,
+   "erro_valor": 0.0785,
+   "kl_politica": 0.0887,
+   "acordo_argmax": 0.7075
+  }
+ ],
+ "autopsia_apendice_h": {
+  "execucao": "runs/muzero/unroll5_apendice_h/seed0",
+  "prior": 69.733,
+  "com_busca_24sims": 68.091,
+  "ganho_da_busca": -1.642,
+  "controle_unroll5_prior": 49.256,
+  "busca_inerte": [
+   {
+    "sims": 4,
+    "troca_argmax": 0.0513,
+    "kl_busca_prior": 0.1079,
+    "entropia_visitas": 0.1972,
+    "entropia_prior": 0.2254,
+    "prof_arvore": 3.4,
+    "prof_pv": 3.4,
+    "escolheu_letal": 0.0
+   },
+   {
+    "sims": 8,
+    "troca_argmax": 0.0195,
+    "kl_busca_prior": 0.0484,
+    "entropia_visitas": 0.1859,
+    "entropia_prior": 0.2238,
+    "prof_arvore": 6.18,
+    "prof_pv": 6.17,
+    "escolheu_letal": 0.0
+   },
+   {
+    "sims": 24,
+    "troca_argmax": 0.0073,
+    "kl_busca_prior": 0.0154,
+    "entropia_visitas": 0.1701,
+    "entropia_prior": 0.2195,
+    "prof_arvore": 11.03,
+    "prof_pv": 10.96,
+    "escolheu_letal": 0.0
+   }
+  ],
+  "c_puct_inerte": [
+   {
+    "c_puct": 1.5,
+    "sims": 24,
+    "ruido": false,
+    "troca_argmax": 0.0074,
+    "prof_pv": 10.92,
+    "ramificacao": 1.415,
+    "visitas_2o": 1.54,
+    "entropia_visitas": 0.1769
+   },
+   {
+    "c_puct": 3.0,
+    "sims": 24,
+    "ruido": false,
+    "troca_argmax": 0.0047,
+    "prof_pv": 10.94,
+    "ramificacao": 1.412,
+    "visitas_2o": 1.43,
+    "entropia_visitas": 0.1586
+   },
+   {
+    "c_puct": 6.0,
+    "sims": 24,
+    "ruido": false,
+    "troca_argmax": 0.002,
+    "prof_pv": 10.99,
+    "ramificacao": 1.42,
+    "visitas_2o": 1.43,
+    "entropia_visitas": 0.1589
+   },
+   {
+    "c_puct": 12.0,
+    "sims": 24,
+    "ruido": false,
+    "troca_argmax": 0.002,
+    "prof_pv": 11.01,
+    "ramificacao": 1.423,
+    "visitas_2o": 1.4,
+    "entropia_visitas": 0.1564
+   }
+  ],
+  "culpa": {
+   "n": 6480,
+   "corr_Q_imaginado_real": 0.0844,
+   "erro_abs_Q": 1.4851,
+   "corr_V_imaginado_real": 0.239,
+   "erro_abs_V": 0.7368,
+   "V_medio": 13.379,
+   "Q_imag_letal": 13.1273,
+   "Q_imag_segura": 13.2406,
+   "Q_real_letal": -1.0,
+   "Q_real_segura": 13.3831,
+   "frac_letal": 0.0574,
+   "margem_imaginada": 0.1133,
+   "margem_real": 14.3831
+  },
+  "latente": {
+   "dist_latente_imaginado": 11.6384,
+   "dist_latente_real": 7.5793,
+   "razao_geral": 1.5356,
+   "dist_imaginado_par_letal": 10.6863,
+   "dist_real_par_letal": 7.4559,
+   "razao_par_letal": 1.4333,
+   "recompensa_prevista_letal": 0.0082,
+   "recompensa_prevista_segura": 0.0354
+  },
+  "horizonte_fixo": {
+   "prior": {
+    "modo": "prior",
+    "passos_ambiente": 57600,
+    "macas_por_1000": 56.25,
+    "mortes_por_1000": 0.1736,
+    "passos_por_morte": 5760.0,
+    "segundos": 61
+   },
+   "q1ply": {
+    "modo": "q1",
+    "passos_ambiente": 32000,
+    "macas_por_1000": 20.125,
+    "mortes_por_1000": 5.4688,
+    "passos_por_morte": 182.9,
+    "segundos": 36
+   }
+  },
+  "resolucao_do_suporte": {
+   "paper_601_atomos_h_300": 0.0555,
+   "repo_categorico_121_symlog_60": {
+    "espacamento": 0.06851,
+    "resolucao_real_em_13.4": 1.021
+   },
+   "proposto_249_h_60": {
+    "espacamento": 0.05541,
+    "resolucao_real_em_13.4": 0.42
+   },
+   "hf_121": {
+    "espacamento": 0.1145,
+    "resolucao_real_em_13.4": 0.875
+   },
+   "hf_symlog_249": {
+    "espacamento": 0.03315,
+    "resolucao_real_em_13.4": 0.485
+   }
+  }
+ },
+ "autopsia_apendice_h_cont": {
+  "execucao": "runs/muzero/unroll5+cont_apendice_h_cont/seed0",
+  "prior": 6.39,
+  "com_busca_24sims": 7.038,
+  "causas_de_fim": {
+   "colisao": 0.006,
+   "fome": 0.994,
+   "cheio": 0.0
+  },
+  "cabeca_cont": {
+   "p_fim_letal": 0.9998,
+   "p_fim_segura": 0.0002,
+   "ordena_certo": 1.0,
+   "corr_Q_imaginado_real": 0.9636,
+   "margem_imaginada": 5.198,
+   "margem_real": 6.32
+  },
+  "ganho_da_busca_por_milhao": {
+   "1M": 0.1,
+   "2M": 0.9,
+   "3M": 0.8,
+   "4M": 10.8,
+   "5M": 6.9
+  },
+  "comparacao_apendice_h": {
+   "prior": 69.733,
+   "colisao": 0.994,
+   "fome": 0.004,
+   "corr_Q_imaginado_real": 0.0844,
+   "ordena_certo": 0.2513,
+   "ganho_da_busca_5M": -5.17
+  },
+  "leitura": "a cabeca de terminacao funcionou (corr 0,084 -> 0,964, busca positiva em todos os pontos); o objetivo quebrou porque a mascara que a supervisiona so conhece colisao, e a arvore virou um circulador. Proximo: temp_esquema=treino."
+ }
+}

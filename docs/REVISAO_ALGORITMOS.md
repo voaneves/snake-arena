@@ -6,7 +6,7 @@ código anterior — um `git revert` de qualquer correção acende exatamente um
 
 | item | estado |
 |---|---|
-| §1.1 truncamento por fome | **corrigido** no `AgentBase` e no DQN/Rainbow; pendente em ACER, DreamerV3, AlphaZero e MuZero (ver a nota no fim da seção) |
+| §1.1 truncamento por fome | **corrigido** no `AgentBase`, no DQN/Rainbow e no DreamerV3 (campo `trunc` no `SequenceBuffer`, ver [`DREAMERV3.md`](DREAMERV3.md) §2.5); pendente em ACER, AlphaZero e MuZero (ver a nota no fim da seção) |
 | §1.3 `validate()` conferir a curva | **corrigido** |
 | §1.4 `avaliar_melhor` e o checkpoint do Dreamer | **corrigido** |
 | §2.1 orçamento de gradiente | **preset `PPOConfig.denso()`**, mais `meta["atualizacoes"]` no registro — falta a execução que decide |
@@ -17,7 +17,7 @@ código anterior — um `git revert` de qualquer correção acende exatamente um
 | §2.35 o sorteio do replay do MuZero é uniforme e o Apêndice G prioriza | **implementado, desligado** — `P(i) ∝ |ν − z|^α` com `α = β = 1`; `ν` e `z` são fixos na coleta, então a prioridade nunca é atualizada, ao contrário do PER do DQN. Gravada mesmo desligada, porque mede o quanto busca e jogo discordaram. Braço `priorizado` |
 | §2.34 o agendamento de temperatura é o de jogo de tabuleiro, não o de Atari | **implementado, desligado** — com episódios de ~1.200 lances, `temp_passos=30` deixa 97,5% do episódio a τ=0,25 desde a primeira iteração; o Apêndice D, em Atari, amostra o episódio inteiro com τ por passo de treino. Braço `temp_de_treino` |
 | §2.33 o valor e a recompensa do MuZero são regressão escalar, e o Apêndice F usa suporte categórico | **implementado, desligado** — two-hot + entropia cruzada, com o suporte dimensionado pelo domínio (teto 60 real) em vez de copiado do `[-300,300]` de Atari, que daria resolução de ~3 pontos perto de zero. Braços `categorico`, `transformacao_h`, `categorico_h` |
-| §2.32 o reúso de amostra do MuZero está no regime do **Reanalyse**, sem o Reanalyse | **implementado, desligado por padrão** — 2,0 amostras por estado é o número do Apêndice H, onde ele vem acompanhado de refazer a busca com a rede atual e de rede alvo; `reanalise` traz o primeiro (só a política, só o passo 0). Custo medido: 1,32×–1,57× em CPU, sublinear porque as buscas são em lote |
+| §2.32 o reúso de amostra do MuZero está no regime do **Reanalyse**, sem o Reanalyse | **implementado, desligado por padrão** — 2,0 amostras por estado é o número do Apêndice H, onde ele vem acompanhado de refazer a busca com a rede atual e de rede alvo; `reanalise` traz o primeiro (só a política, só o passo 0) e `rede_alvo` traz o segundo. Custo medido: 1,32×–1,57× em CPU, sublinear porque as buscas são em lote; a rede alvo custa `T` passagens de `h`+`f` por iteração. O braço `apendice_h` do `92` junta a coluna inteira |
 | §2.31 a perda do MuZero soma os `K+1` passos do desenrolar **sem peso**, e o reúso de amostra está no regime do Reanalyse sem o Reanalyse | **levantado, com conserto opcional pronto** — o passo 0, o único que a métrica oficial mede, vale 14,5% da perda de política com `unroll=5`; `normaliza_unroll` traz o `scale_gradient(loss, 1/K)` do paper e o põe em ~46%. Padrão **desligado** até a medição; braços no `92_muzero_ablacoes` |
 | §2.30 o desenrolar de K passos do MuZero atravessava a morte da cobra | **corrigido** — 25% das amostras treinavam a dinâmica contra a recompensa de outra partida; a máscara também recuperou os 31% de passos que eram descartados |
 | §2.29 a temperatura do AlphaZero transforma o alvo de política em rótulo duro | **corrigido e é o padrão** — `temp_alvo=1,0` separa o alvo da exploração e `temp_passos=30` traz o agendamento do paper; braço `sem_conserto_do_alvo` |
@@ -62,11 +62,15 @@ para uma correção posterior.
 
 **O que mudou:** `AgentBase.desfaz_truncamento` devolve o estado final verdadeiro e
 `done=0` para os truncados, e o DQN/Rainbow passou a usá-lo — os dois defeitos somem
-juntos. **O que falta:** ACER, DreamerV3, AlphaZero e MuZero continuam tratando fome como
-terminação. Nos três primeiros a correção não é a mesma: eles guardam **sequências**, e o
-estado final não cabe no lugar do próximo passo da sequência — precisa de um sinalizador de
-truncamento por passo (o `is_last` do Dreamer canônico, o estado absorvente do MuZero).
-Está em aberto de propósito, e não escondido.
+juntos. **O que mudou depois:** o DreamerV3 ganhou o sinalizador por passo — o campo `trunc`
+do `SequenceBuffer`, que é o `is_last` do Dreamer canônico. Lá a forma do defeito era outra e
+pior de achar: o `cont` já estava protegido, mas a `−0,5` continuava treinando a **cabeça de
+recompensa** sobre um estado onde o relógio de fome não aparece, e ela aprendia um risco
+negativo constante espalhado por todo o espaço. Ver [`DREAMERV3.md`](DREAMERV3.md) §2.5.
+**O que falta:** ACER, AlphaZero e MuZero continuam tratando fome como terminação. No ACER a
+correção é a mesma do Dreamer (ele guarda **sequências**, e o estado final não cabe no lugar
+do próximo passo); no MuZero é o estado absorvente. Está em aberto de propósito, e não
+escondido.
 
 Por que importa: os algoritmos estão otimizando MDPs diferentes. Quem não faz bootstrap
 aprende que sobreviver muito termina em −0,5, o que empurra para episódios curtos — que é
@@ -368,8 +372,21 @@ valor 0) não está lá nem está declarado como omitido. Falta também o `scale
 1/K)`, então mudar `unroll` muda a taxa de aprendizado efetiva — e `unroll` é o nome da
 variante.
 
-### 2.10 ○ DreamerV3: quatro desvios do canônico
-`dreamerv3.py:331,422-425,371-373,498` · `nets/dreamer.py:43,341-346`
+### 2.10 ✔ DreamerV3: seis desvios do canônico — **corrigidos**
+`dreamerv3.py` · `nets/dreamer.py` · `memory/sequencia.py` · `otimizadores.py`
+
+> **Superado por [`DREAMERV3.md`](DREAMERV3.md).** A comparação linha a linha contra a
+> implementação de referência em TF/Keras (`sven1977/dreamer_v3`), feita depois que a
+> execução de 5 M fechou em 36,98, achou **seis** desvios e o orçamento de gradiente que
+> domina todos eles. Os quatro desta seção viraram: o primeiro (`unimix` no ator) confirmado
+> e corrigido — é o que a entropia do sonho de 0,19 media; o segundo (free bits) confirmado
+> e corrigido; o quarto saiu do `?` para **confirmado** (a v3 bootstrapa do crítico rápido,
+> era o DreamerV2 que usava o lento) e corrigido; e o terceiro **não era desvio** — a
+> referência também zera o latente no início de toda janela amostrada
+> (`models/world_model.py:240-253`). Os outros três achados novos estão lá: `critico_alvo`
+> sem `init_ema`, `clipnorm` por variável em vez de norma global, e a `−0,5` da fome
+> treinando a cabeça de recompensa sobre uma causa invisível (que é a §1.1 desta revisão
+> chegando ao Dreamer). Um teste por desvio, no fim de `tests/test_dreamer.py`.
 
 * **`unimix` nunca chega ao ator.** O docstring diz "toda categórica recebe 1% de uniforme";
   no código só as latentes do RSSM recebem. A política de coleta e a do sonho usam logits
@@ -901,11 +918,16 @@ letras:
 
 * os passos `1..K` do desenrolar, porque o buffer guarda só a observação do passo 0. Isto
   cobre exatamente o termo que a métrica oficial mede (§2.31) e deixa os imaginados de fora;
-* o alvo de **valor**, porque `z` é um retorno de n passos com bootstrap e refazê-lo exigiria
-  a rede alvo do Apêndice H mais o estado em `t+n`, que o buffer não guarda.
+* o alvo de **valor** *refeito*, porque refazer `z` exigiria rodar a busca a partir do
+  estado em `t+n`, que o buffer não guarda. O que a rede alvo do Apêndice H faz é mais
+  barato que isso e está implementado em `rede_alvo`: ela troca a **fonte do bootstrap** —
+  de `ν`, o valor que a busca achou na raiz no instante da coleta, para `v⁻ = f_θ⁻(h_θ⁻(o))`,
+  calculado na coleta com parâmetros defasados. Não refaz a busca; corta uma das duas
+  metades do envelhecimento do alvo de valor.
 
-É, portanto, o Reanalyse **da política**. Chamá-lo de "Reanalyse" sem esta lista seria
-afirmar o Apêndice H inteiro.
+É, portanto, o Reanalyse **da política** mais a rede alvo do valor. O que continua faltando
+do Apêndice H é o refazimento do alvo de valor propriamente dito, e é isso que a lista acima
+delimita: chamar o conjunto de "Apêndice H inteiro" ainda seria afirmar demais.
 
 **Uma escolha que muda o alvo:** sem ruído de Dirichlet. O ruído da raiz existe para explorar
 durante a geração de dados; aqui o que se produz é um alvo, e um alvo não deve depender de um
@@ -1059,7 +1081,8 @@ continua no `92` porque a hipótese é testável; deixou de ser a segunda coisa 
 **0,1** no MuZero puro e sobe para **exatamente 2,0** no MuZero Reanalyse. E o Reanalyse não
 é só um número de reúso: ele **refaz a busca** com os parâmetros atuais sobre estados antigos,
 usando essa política fresca como alvo em 80% das atualizações, e acrescenta uma **rede alvo**
-`f_{θ⁻}` para o bootstrap de valor. Nenhum dos dois existe aqui.
+`f_{θ⁻}` para o bootstrap de valor. **Nenhum dos dois existia aqui** quando esta seção foi
+escrita; hoje os dois existem, em `reanalise` e `rede_alvo`, os dois desligados por padrão.
 
 Estamos, portanto, no regime de reúso do Reanalyse **sem** o Reanalyse: alvos de visitas
 congelados de uma rede `g` de ~49 iterações atrás, reamostrados duas vezes cada, contra um
@@ -1067,11 +1090,21 @@ modelo que se move. É a descrição exata do modo de falha medido — professor
 oscilando, `perda_pi` subindo com o `lr` caindo — e o Reanalyse foi introduzido no paper
 precisamente para esse regime. O braço `reuso_do_paper` (`epochs_por_iter=1`) volta ao reúso
 do MuZero puro, que é a única forma de sair do regime **sem** implementar o Reanalyse; o custo
-é orçamento de gradiente (§2.1), então é uma troca e não um conserto. Implementar Reanalyse de
-verdade é a entrada nova da fila em `docs/ANTES_DO_ARTIGO.md`.
+é orçamento de gradiente (§2.1), então é uma troca e não um conserto — é o braço `apendice_g`.
+O braço `apendice_h` é o outro polo, com a coluna do Apêndice H inteira, e os cinco `h_sem_*`
+atribuem peça a peça.
+
+**E o diagnóstico desta seção precisa de uma correção de escopo.** Ela diz que o repositório
+tem "o regime de reúso do Reanalyse sem o Reanalyse", o que está certo — mas o problema é
+maior que reúso: o config de hoje pega **uma coluna de cada** variante publicada. As 2,0
+amostras por estado e o `coef_valor = 0,25` são do Apêndice H; o `n_step = 10`, o sorteio
+uniforme (`per = 0`, contra o `α = β = 1` que o Apêndice G usa em Atari) e a ausência de rede
+alvo são do Apêndice G. Não é uma peça faltando de uma configuração — são duas configurações
+misturadas, e o Apêndice H é explícito em que os números dele andam juntos.
 
 Vale dizer o que está **certo**: `n_step = 10` é o valor do MuZero puro (Apêndice G, Atari), e
-o `n = 5` do Apêndice H vem no pacote do Reanalyse — trocar só ele não seria seguir o paper.
+o `n = 5` do Apêndice H vem no pacote do Reanalyse — trocar só ele não seria seguir o paper, e
+é por isso que ele entra no `apendice_h` junto do resto e sai no `h_sem_n5`.
 E `gamma = 0,997` é literalmente o do paper, herdado do R2D2.
 
 ### 2.30 ✔ O desenrolar do MuZero atravessava a fronteira do episódio

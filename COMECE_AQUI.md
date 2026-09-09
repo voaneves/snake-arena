@@ -1,97 +1,136 @@
-# Comece aqui
+# Comece Aqui — Guia Operacional de Inicialização
 
-Estado em 12 de agosto de 2026. **O código está pronto e testado; o benchmark ainda não foi
-rodado.** Este documento diz exatamente o que fazer, nessa ordem.
+> **Estado atualizado em Setembro de 2026**  
+> Para uma visão técnica, arquitetural e conceitual completa do projeto, consulte o [**`RESUMO.md`**](RESUMO.md). Para a documentação exaustiva e detalhes matemáticos, consulte o [**`README.md`**](README.md).
 
-## 1. Versionar o que está no disco (2 minutos)
+Este documento é o roteiro prático e direto para quem acabou de abrir o repositório — seja você um desenvolvedor humano ou um agente de inteligência artificial. Ele explica exatamente o estado atual do projeto e como operá-lo.
 
-O repositório local tem um commit só e tudo o mais está solto. No PowerShell:
+---
+
+## 1. Entendendo o Estado Atual do Projeto
+
+- **Código e Testes**: 100% implementado e testado. São **14 algoritmos principais** e **749 testes unitários e de integração** automatizados.
+- **Resultados do Benchmark**: O benchmark **já foi rodado para a maioria dos algoritmos** e está consolidado na arena ([`docs/RESULTADOS.md`](docs/RESULTADOS.md)).
+- **Líderes Atuais**:
+  - **SOAP (`11_soap.ipynb`)**: Campeão sem busca (**85,55** de mediana, pior semente acima da melhor do PPO, **72,7%** de vitórias).
+  - **AlphaZero (`06_alphazero.ipynb`)**: Campeão absoluto com MCTS de 32 simulações (**94,86**, próximo ao score perfeito de 97).
+  - **ACKTR / ACEKTR (`08_acktr.ipynb` / `12_acektr.ipynb`)**: Igualam o PPO (~80) consumindo apenas 1,6% do orçamento de gradiente.
+- **O que ainda falta treinar (Fila de Execução)**:
+  - **DreamerV3 (`09_dreamerv3.ipynb`)**: 3 sementes completas no orçamento oficial.
+  - **MEME (`13_meme.ipynb`)**: Treino oficial das 3 sementes.
+  - **Sementes adicionais**: Completar a 3ª semente do MuZero e as variantes de ponta do LBC (`87_lbc_bala_de_platina.ipynb`).
+
+---
+
+## 2. Como Rodar os Testes Localmente (2 minutos)
+
+Para garantir que o ambiente local e as dependências estão íntegros:
 
 ```powershell
-cd D:\GitHub\snake-arena
-git add -A
-git commit -m "snake-arena: pacote completo, 9 algoritmos, 424 testes"
+# 1. Ativar o ambiente com as dependências instaladas
+pip install -r requirements.txt
+
+# 2. Executar a suíte completa de testes (749 testes)
+pytest -q
 ```
 
-Se sobrou uma pasta `_to_delete\`, pode apagar — são notebooks com a numeração antiga.
+A suíte roda em ~6 minutos em CPU moderna. Se algum teste falhar, a mensagem indicará a invariante exata que foi violada.
 
-## 2. Publicar no GitHub (5 minutos)
+---
 
-**Isto é pré-requisito para os badges "Open in Colab" funcionarem.** Eles apontam para
-`github.com/voaneves/snake-arena`, que ainda não existe. Sem isso os notebooks continuam
-utilizáveis — é só fazer upload manual no Colab — mas o botão não abre.
+## 3. Como Treinar: Execução dos Notebooks no Colab e Kaggle
 
-```powershell
-gh repo create voaneves/snake-arena --public --source=. --push
-```
+Cada notebook em [`notebooks/`](notebooks/) é **100% autocontido**: o código do pacote [`snakeai/`](snakeai/) já vem embutido no arquivo. **Não clone o repositório nem rode `pip install` dentro do Colab/Kaggle.** Basta abrir o `.ipynb` e executar.
 
-## 3. Rodar o benchmark (é aqui que o gráfico se preenche)
+O mesmo arquivo roda no **Google Colab**, no **Kaggle** e na máquina local, detectando automaticamente a plataforma via [`snakeai/plataforma.py`](snakeai/plataforma.py).
 
-Cada notebook é autocontido: **suba o `.ipynb` e rode**. Nada de clonar. O mesmo arquivo
-roda no **Colab**, no **Kaggle** e na sua máquina — ele detecta onde está e escolhe a pasta
-que persiste em cada um.
+### Colab vs. Kaggle: Qual Usar?
 
-**Kaggle costuma render mais no plano gratuito**, e por uma razão estrutural além da cota:
-ele tem execução *headless*. Em *Save Version → Save & Run All* o notebook roda inteiro sem
-aba aberta, e a saída vira um artefato versionado — não há o que "cair por inatividade".
-
-| | Colab | Kaggle |
+| Recurso | Google Colab | Kaggle (Recomendado para treinos longos) |
 |---|---|---|
-| acelerador | `Runtime → Change runtime type → GPU` | `Settings → Accelerator → GPU` |
-| onde persiste | Google Drive (`USAR_DRIVE = True`) | `/kaggle/working`, automático |
-| retomar depois da queda | o Drive continua lá, rode a célula de novo | *Add Input → Your Work → Notebook Output*, apontando para a execução anterior |
-| baixar o resultado | download pelo navegador, exige a aba aberta | painel **Output**, funciona com a aba fechada |
+| **Acelerador** | `Runtime → Change runtime type → GPU (T4)` | `Settings → Accelerator → GPU T4 x2` |
+| **Persistência** | Google Drive (`/content/drive/MyDrive/snake-arena/`) | `/kaggle/working/` (automático) |
+| **Execução sem aba aberta** | Não (cai por inatividade se desconectar) | **Sim (Save Version → Save & Run All)** — roda headless e gera artefato versionado |
+| **Retomada de Checkpoint** | Monta o Drive e retoma automaticamente da pasta | *Add Input → Your Work → Notebook Output* apontando para a execução anterior |
+| **Download de Artefatos** | Disparado na última célula ou direto do Drive | Aba **Output** da versão (disponível com a aba fechada) |
 
-No Kaggle, `/kaggle/working` vira a **saída daquela versão** — ele não volta sozinho na
-sessão seguinte. Anexar a saída anterior é o que faz a retomada funcionar, e a célula de
-parâmetros recupera os checkpoints de lá sozinha.
+### Ordem Sugerida de Execução (Prioridade de Treino)
 
-Ordem sugerida, por retorno sobre o tempo:
+Para preencher as lacunas restantes ou reproduzir o benchmark, siga esta ordem de retorno sobre o tempo computacional:
 
-| # | notebook | por quê |
-|---|---|---|
-| 1 | `06_alphazero.ipynb` | candidato mais forte. **Use `num_simulations` entre 64 e 128** — com 12 a destilação não funciona, e isso está medido |
-| 2 | `01_ppo.ipynb` | a referência; tudo é lido contra ela |
-| 3 | `03_rainbow.ipynb` | o topo da linhagem DQN |
-| 4 | `02_dqn.ipynb` | a base, para o Rainbow ter contra o que ser comparado |
-| 5 | `04_a2c.ipynb` | o controle experimental do PPO |
-| 6 | `08_acktr.ipynb` | **rode logo depois do A2C.** Só faz sentido lido contra ele: é o mesmo algoritmo com o gradiente natural ligado, e a diferença entre as duas curvas é a resposta para "vale a pena aproximar a curvatura?" |
-| 7 | `07_muzero.ipynb` | responde "quanto custa não ter o simulador" |
-| 8 | `05_acer.ipynb` | o mais difícil; já se sabe que converge |
-| 9 | `09_dreamerv3.ipynb` | **o mais caro por passo de ambiente.** Comece com `preset="dreamer_tiny"` para ver a curva subir antes de gastar GPU no `dreamer_small` |
-| 10 | `99_ablacoes.ipynb` | arquitetura e otimizador, os dois eixos que 2019 nunca mediu |
+| Prioridade | Notebook | Objetivo / Por quê |
+|:---:|---|---|
+| **1** | [`09_dreamerv3.ipynb`](notebooks/09_dreamerv3.ipynb) | **Pendente de linha na arena.** Comece com `preset="dreamer_tiny"` para verificar a convergência antes de alocar GPU para o treino completo. |
+| **2** | [`13_meme.ipynb`](notebooks/13_meme.ipynb) | **Pendente de linha na arena.** Implementação completa do Agent57 200x mais rápido. |
+| **3** | [`87_lbc_bala_de_platina.ipynb`](notebooks/87_lbc_bala_de_platina.ipynb) | Aposta mais refinada para levar o LBC ao clube dos 90+ com horizontes alinhados. |
+| **4** | [`88_muzero_bala_de_ouro.ipynb`](notebooks/88_muzero_bala_de_ouro.ipynb) | Resolução do ponto cego letal e máscara latente no MuZero. |
+| **5** | [`07_muzero.ipynb`](notebooks/07_muzero.ipynb) | Completar as sementes 1 e 2 da variante `unroll5` para fechar o trio de sementes oficial. |
+| **6** | [`11_soap.ipynb`](notebooks/11_soap.ipynb) | O campeão atual (85,55). Rode para verificar a estabilidade do filtro de opções discretas. |
+| **7** | [`06_alphazero.ipynb`](notebooks/06_alphazero.ipynb) | O campeão com busca (94,86). Use `num_simulations` entre 32 e 128. |
+| **8** | [`01_ppo.ipynb`](notebooks/01_ppo.ipynb) | A régua canônica do repositório (81,50). |
+| **9** | [`12_acektr.ipynb`](notebooks/12_acektr.ipynb) | EK-FAC em ação (80,02); compare diretamente contra o ACKTR. |
+| **10** | [`08_acktr.ipynb`](notebooks/08_acktr.ipynb) | K-FAC clássico (78,13); atinge ~80 gastando apenas 1,6% dos gradientes do PPO. |
+| **11** | [`05_acer.ipynb`](notebooks/05_acer.ipynb) | Actor-Critic off-policy com Retrace($\lambda$) (77,84). |
+| **12** | [`03_rainbow.ipynb`](notebooks/03_rainbow.ipynb) | Topo da família DQN (65,43 com `n_steps=20`). |
+| **13** | [`04_a2c.ipynb`](notebooks/04_a2c.ipynb) | O controle experimental clássico de primeira ordem (69,61). |
+| **14** | [`02_dqn.ipynb`](notebooks/02_dqn.ipynb) | A base comparativa clássica (47,11). |
+| **15** | [`14_asingd.ipynb`](notebooks/14_asingd.ipynb) | Gradiente natural estruturado livre de inversões de matriz. |
+| **16** | [`99_ablacoes.ipynb`](notebooks/99_ablacoes.ipynb) | Ablação ortogonal varrendo redes (`resnet` vs `cnn`) e otimizadores (`Adam`, `Lion`, `SGD`, etc.). |
 
-Cada um roda três vezes, com `SEMENTE` em 0, 1 e 2. Deixe `PASSOS` no padrão: o contrato
-exige o mesmo orçamento para todos, e o notebook avisa se você mudar.
+> [!NOTE]
+> Cada algoritmo deve rodar **três vezes**, com `SEMENTE` em `0`, `1` e `2`. O contrato exige exatamente **5.000.000 de passos** (`total_steps`). O notebook emite um alerta caso o orçamento seja modificado.
 
-`USAR_DRIVE` já vem ligado — o notebook vai pedir para montar o Drive na primeira célula.
-A sessão do Colab vai cair; com o Drive o treino continua de onde parou, sem o Drive
-recomeça do zero. Desligue só se for um teste rápido que você não pretende retomar.
+---
 
-A última célula empacota a execução inteira — registro, curva, GIFs e o modelo exportado —
-num `.zip` só e dispara o download. Se a aba não estiver aberta na hora, ela imprime o
-caminho do `.zip` em vez de falhar calada.
+## 4. Como Atualizar a Arena com Novos Resultados
 
-## 4. Montar a arena
-
-Baixe as pastas `runs/` do Drive, coloque em `runs/` do repositório e:
+Quando um notebook termina o treino:
+1. Baixe o arquivo `.zip` ou a pasta da execução gerada (contendo `history.json`, `curva.png` e os GIFs do episódio).
+2. Extraia o conteúdo na pasta correspondente em `runs/<algo>/<variante>/seed<N>/`.
+3. No terminal da raiz do repositório, execute:
 
 ```powershell
 python -m snakeai.arena --all
 ```
 
-Ele regenera `assets/arena_light.png`, `assets/arena_dark.png` e `docs/RESULTADOS.md`.
-Execuções que não obedecerem ao contrato aparecem listadas como excluídas, com o motivo.
+Este comando:
+- Valida todos os registros de acordo com o Contrato de Comparabilidade.
+- Descarta ou sinaliza execuções com `comparable=False`.
+- Regenera as tabelas em [`docs/RESULTADOS.md`](docs/RESULTADOS.md).
+- Regenera os gráficos comparativos em [`assets/arena_light.png`](assets/arena_light.png), `arena_dark.png`, `arena_tempo_light.png`, `arena_vitorias_light.png` e `arena_melhores_light.png`.
 
-## O que ainda não existe
+---
 
-- **Nenhum resultado oficial.** O gráfico está vazio de propósito.
-- **`models/`** vazio — se enche quando houver o que exportar.
-- **CI** não configurado. `pytest` roda local em ~6 minutos.
-- **Os repositórios antigos** (`snake-on-pygame`, `colab-rl`) ainda não apontam para cá, e
-  os três bugs de estado do `snake.py` continuam lá.
+## 5. Como Fazer Alterações no Código Sem Quebrar o Repositório
 
-## Se algo quebrar
+> [!WARNING]
+> **REGRA FUNDAMENTAL**: O código-fonte oficial reside exclusivamente dentro de [`snakeai/`](snakeai/). **NUNCA** faça edições manuais no código dos agentes, redes ou ambiente diretamente nas células dos notebooks `.ipynb`.
 
-`pytest` da raiz. São 347 testes e a mensagem de falha foi escrita para dizer o que
-quebrou, não só que quebrou.
+Se você alterar qualquer arquivo dentro de `snakeai/`:
+
+1. **Propague as alterações para todos os 26 notebooks**:
+   ```powershell
+   python tools/gerar_notebooks.py
+   ```
+2. **Verifique se não houve descompasso**:
+   ```powershell
+   python tools/gerar_notebooks.py --check
+   ```
+3. **Rode os testes de regressão**:
+   ```powershell
+   pytest tests/test_notebooks.py
+   ```
+
+Se você editar uma célula dentro do `.ipynb` diretamente, o teste `test_notebooks.py` quebrará imediatamente para impedir que notebooks e pacote divirjam.
+
+---
+
+## 6. Onde Encontrar Cada Coisa (Mapa de Navegação)
+
+- **Quer entender a motivação, arquitetura e contrato em detalhes?** Leia [**`RESUMO.md`**](RESUMO.md).
+- **Quer conferir o ranking e estatísticas completas?** Veja [**`docs/RESULTADOS.md`**](docs/RESULTADOS.md).
+- **Quer entender as correções matemáticas do AlphaZero?** Leia [**`docs/BUSCA_DEGENERADA.md`**](docs/BUSCA_DEGENERADA.md).
+- **Quer entender por que o SOAP bateu o PPO?** Leia [**`docs/SOAP.md`**](docs/SOAP.md).
+- **Quer ver a bibliografia com links arXiv de cada algoritmo?** Consulte [**`docs/REFERENCIAS.md`**](docs/REFERENCIAS.md).
+- **Quer ver o código dos algoritmos?** Acesse a pasta [`snakeai/agents/`](snakeai/agents/).
+- **Quer abrir os cadernos no Colab/Kaggle?** Acesse a pasta [`notebooks/`](notebooks/).

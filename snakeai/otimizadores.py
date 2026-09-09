@@ -55,26 +55,40 @@ OTIMIZADORES = ("adam", "adamw", "rmsprop", "lion", "sgd")
 LR_SUGERIDO = {"adam": 1.0, "adamw": 1.0, "rmsprop": 1.0, "lion": 0.1, "sgd": 30.0}
 
 
-def cria_otimizador(nome, learning_rate, clipnorm=None, weight_decay=1e-4, **kw):
+def cria_otimizador(nome, learning_rate, clipnorm=None, global_clipnorm=None,
+                    weight_decay=1e-4, **kw):
     """Devolve um `keras.optimizers.Optimizer` pelo nome.
 
     `learning_rate` é o valor **base**; aplique `LR_SUGERIDO[nome]` por fora se quiser a
     escala típica de cada um. Deixar isso explícito é de propósito: um experimento que
     ajusta o LR junto com o otimizador está medindo os dois ao mesmo tempo, e precisa
     dizer isso.
+
+    `clipnorm` e `global_clipnorm` **não** são a mesma coisa, e a diferença já custou um
+    limite inativo aqui: `clipnorm` corta a norma de **cada tensor de gradiente
+    separadamente**, `global_clipnorm` corta a norma do vetor de todos eles juntos. Um
+    limite de 100 por tensor não morde em rede nenhuma deste repositório; a norma global de
+    uma recorrência desenrolada por dezenas de passos, sim — e é ela que a literatura clipa
+    (`sven1977/dreamer_v3`, `training/train_one_step.py`: `tf.clip_by_global_norm`).
+
+    `epsilon` sai por `kw` para quem precisar: o DreamerV3 usa `1e-8` no modelo do mundo e
+    `1e-5` no ator e no crítico, e o padrão daqui é o segundo.
     """
     nome = nome.lower()
     comum = {"learning_rate": learning_rate}
     if clipnorm is not None:
         comum["clipnorm"] = clipnorm
+    if global_clipnorm is not None:
+        comum["global_clipnorm"] = global_clipnorm
+    kw.setdefault("epsilon", 1e-5)
 
     if nome == "adam":
-        return keras.optimizers.Adam(epsilon=1e-5, **comum, **kw)
+        return keras.optimizers.Adam(**comum, **kw)
     if nome == "adamw":
-        return keras.optimizers.AdamW(epsilon=1e-5, weight_decay=weight_decay,
-                                      **comum, **kw)
+        return keras.optimizers.AdamW(weight_decay=weight_decay, **comum, **kw)
     if nome == "rmsprop":
-        return keras.optimizers.RMSprop(rho=0.95, epsilon=1e-5, **comum, **kw)
+        return keras.optimizers.RMSprop(rho=0.95, **comum, **kw)
+    kw.pop("epsilon")          # nem o Lion nem o SGD têm esse hiperparâmetro
     if nome == "lion":
         return keras.optimizers.Lion(beta_1=0.9, beta_2=0.99, **comum, **kw)
     if nome == "sgd":

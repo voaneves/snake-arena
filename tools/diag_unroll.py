@@ -68,12 +68,15 @@ def mede(unroll, normaliza):
     for _ in range(LOTES):
         ag.collect()
         i = ag.rng.integers(0, ag._cheio, size=cfg.batch_size)
-        p, _v, _r, p0 = ag._passo(
+        # `w` (peso do replay priorizado) e `_buf_cont` (alvo da cabeça de continuação)
+        # entraram na assinatura depois deste script — sem eles a chamada nem liga.
+        p, _v, _r, p0, _c = ag._passo(
             tf.convert_to_tensor(ag._buf_obs[i]), tf.convert_to_tensor(ag._buf_mask[i]),
             tf.convert_to_tensor(ag._buf_act[i]), tf.convert_to_tensor(ag._buf_pi[i]),
             tf.convert_to_tensor(ag._buf_z[i]), tf.convert_to_tensor(ag._buf_r[i]),
-            tf.convert_to_tensor(ag._buf_vivo[i]),
-            cfg.coef_valor, cfg.coef_recompensa)
+            tf.convert_to_tensor(ag._buf_vivo[i]), tf.convert_to_tensor(ag._buf_cont[i]),
+            tf.ones(cfg.batch_size, tf.float32),
+            cfg.coef_valor, cfg.coef_recompensa, cfg.coef_cont)
         p, p0 = float(p), float(p0)
         perdas.append(p)
         zeros.append(p0)

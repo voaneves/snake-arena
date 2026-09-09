@@ -45,11 +45,12 @@ entrada (*Add Input → Your Work → Notebook Output*) e `semear_checkpoints` f
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 
-__all__ = ["detecta", "pasta_de_trabalho", "semear_checkpoints", "entregar_arquivo",
-           "resumo_plataforma", "COLAB", "KAGGLE", "LOCAL"]
+__all__ = ["detecta", "pasta_de_trabalho", "semear_checkpoints", "semear_de_execucao",
+           "entregar_arquivo", "resumo_plataforma", "COLAB", "KAGGLE", "LOCAL"]
 
 COLAB, KAGGLE, LOCAL = "colab", "kaggle", "local"
 
@@ -120,6 +121,62 @@ def pasta_de_trabalho(usar_drive="auto", nome="snake-arena", verbose=True):
     return raiz
 
 
+def semear_de_execucao(pasta_execucao, ckpt_dir, tags=("last", "best"), verbose=True):
+    """Prepara o `ckpt_dir` a partir de uma **pasta de execução gravada**.
+
+    É o caminho de volta: você baixou o `.zip` de `runs/<algo>/<variante>/seed<N>/` há três
+    meses, quer continuar de onde parou, e o `ckpt_dir` original morreu com a sessão do
+    Kaggle. Esta função traduz o esquema de nomes de uma pasta de execução
+    (`modelos/last.keras`, `modelos/last.npz`, `modelos/last.json`) para o do `ckpt_dir`
+    (`{algo}_last.keras`, …), que é o que o `retomar()` procura.
+
+    O `algo` sai do `history.json`, e não de um argumento: é ele quem sabe qual execução
+    aquela pasta é, e digitar o nome à mão é como se retoma a execução errada.
+
+    Uso, na célula de parâmetros do notebook, no lugar do `semear_checkpoints`::
+
+        semear_de_execucao("/content/drive/MyDrive/meme_nfnet_small_seed0",
+                           os.path.join(PASTA, "checkpoints"))
+
+    Devolve a lista do que foi copiado. Nunca sobrescreve um arquivo que já esteja no
+    `ckpt_dir`: um checkpoint desta sessão sempre vence o de uma pasta antiga, senão
+    retomar andaria para trás.
+    """
+    registro = os.path.join(pasta_execucao, "history.json")
+    modelos = os.path.join(pasta_execucao, "modelos")
+    if not (os.path.exists(registro) and os.path.isdir(modelos)):
+        if verbose:
+            print(f"  [retomada] {pasta_execucao} não parece uma pasta de execução "
+                  "(falta `history.json` ou `modelos/`)")
+        return []
+
+    with open(registro, encoding="utf-8") as f:
+        algo = json.load(f).get("algo")
+    if not algo:
+        if verbose:
+            print(f"  [retomada] `history.json` sem campo `algo` — nada a fazer")
+        return []
+
+    os.makedirs(ckpt_dir, exist_ok=True)
+    copiados = []
+    for tag in tags:
+        for ext in ("keras", "npz", "json"):
+            origem = os.path.join(modelos, f"{tag}.{ext}")
+            destino = os.path.join(ckpt_dir, f"{algo}_{tag}.{ext}")
+            if os.path.exists(origem) and not os.path.exists(destino):
+                shutil.copyfile(origem, destino)
+                copiados.append(destino)
+
+    if verbose:
+        if copiados:
+            print(f"  [retomada] {len(copiados)} arquivo(s) de {pasta_execucao} "
+                  f"preparados como checkpoint de `{algo}`")
+        else:
+            print(f"  [retomada] nada copiado de {pasta_execucao} — o `ckpt_dir` já tinha "
+                  "tudo, ou a pasta não traz `modelos/*.json`")
+    return copiados
+
+
 def semear_checkpoints(ckpt_dir, verbose=True):
     """Traz checkpoints de execuções anteriores anexadas em `/kaggle/input`.
 
@@ -140,7 +197,11 @@ def semear_checkpoints(ckpt_dir, verbose=True):
         if os.path.basename(raiz) != "checkpoints":
             continue
         for nome in arquivos:
-            if not nome.endswith((".keras", ".json")):
+            # `.npz` **também**: é onde moram o modelo do mundo do DreamerV3, as três
+            # redes do MuZero, o RND e a predição de ação do MEME, e agora o estado dos
+            # otimizadores de todos. Sem ele a retomada no Kaggle voltava com metade do
+            # agente sorteada de novo e o `global_step` no lugar certo.
+            if not nome.endswith((".keras", ".json", ".npz")):
                 continue
             destino = os.path.join(ckpt_dir, nome)
             if os.path.exists(destino):

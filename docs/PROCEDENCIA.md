@@ -305,6 +305,47 @@ ler: ela lista as execuções fora da arena com o motivo de cada uma, em vez de 
 existem. Um prefixo `_` numa pasta é uma convenção que só existe na cabeça de quem a criou;
 `os.walk` não a respeita, e o resultado é uma execução fantasma numa mediana.
 
+## Caso 5 — A assinatura igual **não** garante o mesmo número
+
+Os quatro casos acima têm a mesma forma: a assinatura mudou, e a pergunta é o que a mudança
+fez com o número. Este caso é o contrário, e é o que fecha o documento honestamente.
+
+`soap/resnet_small/seed0` foi remedida com o `tools/reavaliar.py`, a partir da própria
+pasta, com **a mesma assinatura** (`2464fce3786fd31a`), **a mesma versão** do TensorFlow
+(2.21.0) e do Keras (3.15.1), e os pesos originais em `modelos/last.keras`. Deu 84,4870
+contra 85,5500 gravados. O `best`, 88,2760 contra 89,3380 — `Δ 1,06` nos dois.
+
+O que mudou foi a máquina: a execução nasceu com uma GPU visível (`meta["n_gpus"] = 1`), a
+reavaliação rodou em CPU. Ninguém tocou no código.
+
+**A cadeia, medida e não suposta:**
+
+| Perturbação aplicada ao log-marginal | Score | Passos de ambiente |
+|---|---|---|
+| nenhuma | 84,4870 | 4.172 |
+| `±1e-6` | 84,4870 | 4.172 |
+| `±1e-4` | 84,1200 | 4.026 |
+
+A margem do `argmax` tem mediana `5,3` e **nenhum** passo abaixo de `1e-3`; só 0,0977% dos
+passos ficam abaixo de `0,01`. Mesmo assim `1e-4` basta, porque uma única ação trocada muda
+o episódio inteiro dali para a frente — e 1.000 episódios × ~4.000 passos dão oportunidades
+de sobra para que alguns dos ~0,1% apertados caiam do outro lado.
+
+**O que isto obriga a mudar no discurso deste repositório.** "O protocolo é determinístico"
+era usado como sinônimo de "reproduzível bit a bit", e não é. Determinismo aqui é uma
+propriedade da máquina: *mesmo binário, mesmo hardware, mesmos pesos → mesmo número,
+sempre*. A afirmação forte que se pode publicar é esta, e só esta:
+
+> O número da tabela reproduz bit a bit na máquina em que foi medido, e dentro de dois
+> erros padrão da média em qualquer outra. As versões, a plataforma e os aceleradores estão
+> em `meta` de cada `history.json` para que a distinção seja conferível.
+
+A assinatura continua fazendo o trabalho para que foi criada — ela responde *o código
+mudou?*. O que este caso mostra é que ela não responde, e nunca respondeu, *o número vai
+bater?*. São duas perguntas, e agora o `tools/reavaliar.py` faz as duas: ele compara a
+assinatura e as versões numa mensagem, o hardware noutra, e escolhe entre exigir igualdade
+exata ou uma banda de `k·σ/√n` conforme o que encontrou.
+
 ## O que isto obriga no artigo
 
 1. **Publicar a assinatura por execução**, não só o algoritmo e a semente. Ela já está em
@@ -316,3 +357,7 @@ existem. Um prefixo `_` numa pasta é uma convenção que só existe na cabeça 
 4. **Descrever o método de auditoria**, não só o resultado. A afirmação forte deste
    documento não é "as diferenças eram inócuas" — é que qualquer um pode refazer a
    verificação em dois comandos.
+5. **Separar reprodução de reprodução bit a bit** (caso 5). A tabela reproduz na casa
+   decimal na máquina que a mediu e dentro de dois erros padrão em qualquer outra; o
+   `meta` de cada execução guarda o que é preciso para saber em qual dos dois casos o
+   leitor está.

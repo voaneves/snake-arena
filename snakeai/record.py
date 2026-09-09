@@ -38,6 +38,8 @@ __all__ = [
     "load",
     "load_all",
     "configuracoes_incompletas",
+    "model_card",
+    "escrever_model_card",
     "from_legacy_csv",
 ]
 
@@ -330,7 +332,13 @@ class Recorder:
         destino = path or os.path.join(self.root, self.record.algo,
                                        self.record.variant,
                                        f"seed{self.record.seed}", "history.json")
-        return save(self.record, destino)
+        caminho = save(self.record, destino)
+        # O model card vai junto, sempre, e é reescrito a cada gravação. É de propósito
+        # que ele nasça nas gravações parciais do meio do treino: uma pasta interrompida
+        # que se descreve como interrompida vale mais que nenhuma descrição. Ver
+        # `model_card`.
+        escrever_model_card(self.record, os.path.dirname(os.path.abspath(caminho)))
+        return caminho
 
 
 def save(record: RunRecord, path):
@@ -488,6 +496,205 @@ def assert_valid(record: RunRecord, **kw):
         )
     return record
 
+
+# --------------------------------------------------------------------- model card
+#: O que **não** volta com `retomar()`, por agente. Um model card que promete "retoma o
+#: treino" sem dizer o que falta é pior que nenhum: quem retomar vai medir a queda e
+#: procurar o defeito no algoritmo. A primeira entrada vale para todo mundo; o resto é
+#: máquina de segunda ordem, grande demais para o checkpoint e que reconstrói sozinha.
+NAO_RETOMA = {
+    "*": [
+        "o **buffer de replay** (ou o rollout em curso). Quem retomar recomeça a coletar "
+        "com a rede treinada — os primeiros milhares de passos saem de uma amostra mais "
+        "pobre que a original.",
+    ],
+    "acktr": ["os fatores K-FAC (`A` e `G` por camada) e a região de confiança do "
+              "otimizador natural: reconstroem em algumas centenas de atualizações."],
+    "acektr": ["os fatores EK-FAC e os autovalores por camada: reconstroem sozinhos, mas "
+               "a primeira janela depois de retomar usa um pré-condicionador frio."],
+    "asingd": ["as matrizes de Kronecker do SINGD (`K` e `C`), com o mesmo aquecimento "
+               "frio do K-FAC."],
+    "lbc": ["os fatores K-FAC de cada política da população."],
+    "muzero": ["a contabilidade do `reanalyze`: as trajetórias já revisadas voltam à fila "
+               "como se nunca tivessem sido."],
+    "alphazero": ["a árvore de busca da partida em curso — ela é por jogada e não "
+                  "atravessa checkpoint nenhum."],
+    "meme": ["o estado do bandido de política (contagens e médias por braço) e a memória "
+             "episódica do NGU, que é por episódio."],
+    "dreamerv3": ["a fila de sequências do modelo do mundo."],
+}
+
+
+def _arvore(pasta):
+    """As linhas de `pasta` como árvore, com o tamanho de cada arquivo."""
+    linhas = []
+    for base, dirs, arquivos in os.walk(pasta):
+        dirs.sort()
+        rel = os.path.relpath(base, pasta)
+        nivel = 0 if rel == "." else rel.count(os.sep) + 1
+        if rel != ".":
+            linhas.append(f"{'  ' * (nivel - 1)}{os.path.basename(base)}/")
+        for nome in sorted(arquivos):
+            if nome == "README.md":
+                continue
+            kb = os.path.getsize(os.path.join(base, nome)) / 1024
+            if kb >= 1024:
+                tam = f"{kb / 1024:.1f} MB"
+            else:
+                tam = f"{kb:.0f} KB" if kb >= 1 else "<1 KB"
+            linhas.append(f"{'  ' * nivel}{nome}  ({tam})")
+    return linhas
+
+
+def _br(n):
+    """1234567 -> '1.234.567'. O repositório escreve número em português."""
+    return f"{int(n):,}".replace(",", ".")
+
+
+def _linha_stats(st):
+    if not st:
+        return "—"
+    return (f"**{st.get('score_mean', float('nan')):.2f}** de score médio · "
+            f"{st.get('win_rate', 0):.1%} de tabuleiros cheios · "
+            f"mediana {st.get('score_median', float('nan')):.0f} · "
+            f"{int(st.get('episodes', 0))} episódios")
+
+
+def model_card(record: RunRecord, pasta) -> str:
+    """O `README.md` da pasta da execução, em Markdown.
+
+    Por que existe
+    --------------
+    O `history.json` tem tudo e não responde nenhuma das perguntas de quem **recebe** a
+    pasta: que número é este, com que código foi medido, o que tem aqui dentro, como
+    conferir e o que **não** dá para fazer com isto. É a mesma diferença entre o
+    `state_dict` de um modelo e o cartão que o acompanha num repositório de modelos — a
+    peça que o padrão da indústria chama de *model card* e que aqui faltava.
+
+    É gerado a cada `Recorder.save()`, inclusive nas gravações parciais do meio do treino:
+    assim uma pasta interrompida já diz, nela mesma, que está interrompida.
+    """
+    m = record.meta or {}
+    problemas = validate(record)
+    parcial = not record.final
+    gasto = max((int(p.get("global_step", 0)) for p in record.curve), default=0)
+
+    L = [f"# {record.algo}/{record.variant}/seed{record.seed}", ""]
+    if parcial:
+        L += ["> **Execução em andamento.** Este arquivo saiu de uma gravação parcial: "
+              "não há `final`, e portanto não há número oficial.", ""]
+    L += ["| | |", "|---|---|",
+          f"| Algoritmo | `{record.algo}` |",
+          f"| Variante | `{record.variant}` |",
+          f"| Semente | `{record.seed}` |",
+          f"| Rede | `{record.net}` · {_br(record.params)} parâmetros |",
+          f"| Passos de ambiente | {_br(gasto)} de {_br(ORCAMENTO_OFICIAL)} |",
+          ""]
+
+    L += ["## O número", "",
+          f"* **`last`** — o oficial, a rede do último passo — {_linha_stats(record.final)}",
+          f"* **`best`** — o melhor checkpoint da curva — {_linha_stats(record.melhor)}",
+          "",
+          f"Protocolo: {CONTRATO['eval_episodes']} episódios, semente "
+          f"{CONTRATO['eval_seed']}, greedy, tabuleiro "
+          f"{CONTRATO['board_size']}×{CONTRATO['board_size']}, sem filtro de segurança. "
+          f"O máximo possível no tabuleiro é {SCORE_PERFEITO}.", ""]
+
+    if not record.comparable:
+        L += [f"> **Fora da arena, por declaração.** {record.caveat}", ""]
+    elif problemas:
+        L += ["> **Esta execução não entra na arena.** O contrato foi violado em:", ""]
+        L += [f"> * {p}" for p in problemas] + [""]
+
+    L += ["## O que tem nesta pasta", "", "```"] + _arvore(pasta) + ["```", ""]
+
+    L += ["## Como conferir o número", "",
+          "Da raiz do repositório, com esta pasta no lugar:", "", "```bash",
+          f"python tools/reavaliar.py runs/{record.algo}/{record.variant}/"
+          f"seed{record.seed}",
+          "```", "",
+          "O script reconstrói o agente a partir do `config` gravado aqui, carrega "
+          "`modelos/last.keras` e roda o mesmo protocolo. Ele **não** exige igualdade "
+          "exata quando a máquina é outra: a ordem de soma dos kernels muda os logits na "
+          "quinta casa, o `argmax` de um passo apertado vira e o episódio inteiro segue "
+          "outro caminho. Nesse caso o veredito é uma banda de 2·σ/√n — e ele diz qual "
+          "dos dois regimes está usando.", ""]
+
+    def _tem(ext):
+        return os.path.exists(os.path.join(pasta, "modelos", f"last.{ext}"))
+
+    tem_json, tem_npz = _tem("json"), _tem("npz")
+    L += ["## Como continuar o treino daqui", ""]
+    if not tem_json:
+        # Três estados, e a diferença entre eles importa para quem recebe a pasta: com
+        # `.npz` o **agente** está inteiro (as redes que moram fora do `.keras` vieram
+        # junto) e só falta o estado do treino; sem ele, o que existe é uma rede.
+        tinha = ("os `.keras` e os `.npz` — o agente inteiro, redes auxiliares incluídas"
+                 if tem_npz else "os `.keras`, e mais nada")
+        L += [f"> **Esta pasta não retoma treino.** Ela tem {tinha}, mas não o "
+              "`modelos/last.json` com o passo global, a curva e o estado dos "
+              "otimizadores: foi gravada antes de o estado do treino passar a viajar "
+              "junto com o resultado. Dá para medir e para jogar; não dá para continuar "
+              "de onde parou.", ""]
+    else:
+        # A linha de import fica em prosa, e não dentro do bloco de código, porque este
+        # módulo é inlinado nos notebooks e `test_notebooks.py` proíbe qualquer importação
+        # do pacote lá dentro — um notebook que a fizesse não rodaria no Kaggle, onde não
+        # há clone. No notebook as duas funções já estão no namespace; fora dele, a prosa
+        # diz de onde vêm. O teste procura a string, então nem em comentário ela pode
+        # aparecer: foi exatamente assim que esta versão do arquivo quebrou a suíte.
+        L += ["`semear_de_execucao` e `retomar` moram em `snakeai.plataforma` e "
+              "`snakeai.agents.base`:", "",
+              "```python",
+              f"semear_de_execucao('runs/{record.algo}/{record.variant}/"
+              f"seed{record.seed}', cfg.ckpt_dir)",
+              "agente.retomar('last')",
+              "```", "",
+              "Voltam o passo global, a curva, o estado próprio do agente e **o estado dos "
+              "otimizadores** — os momentos do Adam e companhia, que é o que separa "
+              "\"salvar para inferência\" de \"salvar para retomar\". O que **não** volta:",
+              ""]
+        for item in NAO_RETOMA["*"] + NAO_RETOMA.get(record.algo, []):
+            L += [f"* {item}"]
+        L += [""]
+
+    L += ["## Procedência", "", "| | |", "|---|---|"]
+    for rotulo, chave in (("Assinatura do pacote", "assinatura_pacote"),
+                          ("Commit", "commit"), ("Gravado em", "created_at"),
+                          ("Plataforma", "plataforma"), ("Sistema", "platform"),
+                          ("GPUs visíveis", "n_gpus"), ("Python", "python"),
+                          ("TensorFlow", "tensorflow"), ("Keras", "keras"),
+                          ("NumPy", "numpy")):
+        if m.get(chave) is not None:
+            L += [f"| {rotulo} | `{m[chave]}` |"]
+    if m.get("wall_s_total"):
+        L += [f"| Tempo de parede | {m['wall_s_total'] / 60:.0f} min |"]
+    L += ["",
+          "A `assinatura_pacote` é o SHA-256 do fonte do pacote embutido no notebook. É "
+          "ela — e não o `commit`, que sai `desconhecido` no Kaggle e no Colab, onde "
+          "quase todas estas execuções nascem — que diz qual código produziu este número.",
+          "",
+          "As versões e as GPUs não são enfeite: elas são a condição para a reprodução "
+          "**bit a bit**. Noutra máquina o número se reproduz dentro da banda, não na "
+          "casa decimal.", "",
+          "*Gerado por `snakeai.record.model_card`. Editar aqui não muda nada: o arquivo "
+          "é reescrito a cada gravação do registro.*", ""]
+    return "\n".join(L)
+
+
+def escrever_model_card(record: RunRecord, pasta):
+    """Grava o model card ao lado do `history.json`. Nunca derruba quem chama.
+
+    O `try` é a mesma política do resto do `Recorder`: um treino de horas não pode morrer
+    porque a documentação da pasta falhou ao ser escrita.
+    """
+    caminho = os.path.join(pasta, "README.md")
+    try:
+        with open(caminho, "w", encoding="utf-8") as f:
+            f.write(model_card(record, pasta))
+    except Exception:                                             # noqa: BLE001
+        return None
+    return caminho
 
 # ---------------------------------------------------------------------- legado
 def from_legacy_csv(path, algo="dqn-legacy", variant=None, caveat=None):

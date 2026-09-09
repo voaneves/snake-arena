@@ -261,6 +261,13 @@ Junto vêm duas coisas menores e do mesmo tipo:
 
 `clip_eps = 0` desliga tudo isso e reproduz o gradiente cru (variante `+sem_clip`).
 
+> **Corrigido na §2.16.** A parada por KL era "idêntica à do PPO" inclusive no estimador —
+> o k3 `exp(r) − 1 − r` sobre as amostras do lote. No PPO isso é `KL(π_ref ‖ π)` porque as
+> amostras vêm de `π_ref`; aqui vêm de `μ`, e o número deixa de significar o que diz. Hoje
+> o KL é calculado **exato** sobre as quatro ações, a partir do `logp_all` que já está no
+> grafo. Só o estimador mudou: o teto, o `target_kl · 1,5` e a contabilidade por política
+> continuam os mesmos.
+
 **O clip do valor fica desligado** (`vf_clip = 0`), e isso foi medido: com `vf_clip = 0,2` a
 variância explicada do crítico fica em 0,30 e sem ele sobe para 0,86 no mesmo número de
 iterações. É o problema que o módulo do PPO já documenta — um teto absoluto por atualização
@@ -711,6 +718,650 @@ número certo é **amostras-gradiente** (`atualizações × minilote`), e o `96`
 faz 6% das atualizações do `01_ppo` e mesmo assim marca 64,56, porque processa 75% das
 amostras. O ensaio passou a reportar os dois.
 
+## 2.15 Os três desvios que nunca foram testados
+
+Seis execuções depois — 0,57 / 38,82 / 42,77 / 24,82 / 61,35 / 28,53 — o quadro é este:
+**as duas do meio são a mesma configuração e a mesma semente**, e deram 36,5 pontos de
+diferença. Todas as outras caem dentro dessa banda. Nenhum ajuste que fizemos é
+distinguível de ruído, e o `RESULTADOS.md` já listava `lbc/...: 1 de 3 — faltam 2`.
+
+Amplitude neste ambiente, para calibrar: PPO denso 3,45, ACKTR 19,11, Rainbow 27,01 —
+todas **entre sementes diferentes**. Os 36,5 do LBC são entre duas execuções da **mesma**.
+
+Então paramos de girar botão e fomos atrás do que o paper faz e nós não fazíamos. Eram
+três desvios declarados nos §2.1, §2.2 e §2.3, todos escritos com uma justificativa e
+nenhum jamais medido.
+
+### H1 — tronco compartilhado (§2.1, a Assumption 1)
+
+O paper trata cada política como um modelo inteiro e independente. A justificativa para não
+fazer isso era orçamento: três ResNets triplicam o custo por passo. **O argumento tinha um
+furo** — o contrato iguala passos de *ambiente*, não FLOPs, e é o mesmo contrato sob o qual
+o AlphaZero e o MuZero gastam dezenas de avaliações de rede por jogada. Mais: a execução
+compartilhada gastou 1.073 s contra 2.689 s do PPO. Sobrava folga, não faltava.
+
+Enquanto isso o custo do compartilhamento foi medido: as cabeças divergem até 13,7 nats
+brigando pelo mesmo tronco, o KL por atualização sobe, o freio dispara cedo e a execução
+termina com metade do orçamento de gradiente. É o suspeito número um, e o único com
+evidência medida a favor.
+
+`tronco_compartilhado=False` dá um `keras.Model` por política. Conferido: `salvar`,
+`retomar` (saída idêntica) e `export_model` com TFLite validado. **Armadilha registrada:**
+o submodelo dá escopo às operações do grafo, não ao `path` das variáveis — com três troncos,
+30 dos 81 `path` se repetem. Inofensivo no que o repositório faz, fatal para quem separar
+tronco de cabeça com `v.path.startswith(...)`. Use `model.get_layer(f"tronco{i}_...")`.
+
+### H2 — `RS` como shaping em vez de novidade (§2.2)
+
+No paper `h_i = (γ_i, RS_i)` e o `RS` é o bônus **intrínseco** do NGU: novidade. Nós
+substituímos pelo coeficiente do shaping potencial, que é a coisa oposta — shaping empurra
+*para a comida*, novidade empurra *para o que não foi visto*. A política de "β alto" não
+ficava exploratória, ficava **guiada**; a de β zero não ficava exploratória, ficava **cega**,
+e foi a π2 que morreu valendo 2,03 pontos com 99% de fome.
+
+`betas` põe o eixo certo: novidade episódica na forma tabular, `1/√(visitas da célula neste
+episódio)` — que é o que o k-NN sobre embeddings do NGU aproxima quando o estado é imagem.
+Aqui o estado relevante é uma célula de um tabuleiro 10×10 e a contagem é exata.
+
+**E ela é centrada, o que não é cosmético.** O bônus cru não vai a zero: medido no
+ambiente, cai de 0,83 no começo do episódio para um **piso de ~0,68**. Com `β = 0,3` isso é
+~0,2 por passo; num episódio de 150 passos soma 30 contra as 5–10 maçãs, e a intrínseca
+passa a dominar a extrínseca. Pior: um bônus positivo por passo que não termina torna **não
+terminar** valioso — é literalmente o mecanismo que matou a π2, e estaríamos *pagando* por
+ele. Centrando por média móvel, a ordenação por novidade sobrevive e o componente de
+sobrevivência não.
+
+A política avaliada leva `β = 0` — validado por `ValueError` na configuração —, então a
+recompensa dela continua bit a bit a do PPO e a comparação da arena segue de pé.
+
+### H3 — um bandit em vez de uma população (§4.2)
+
+Este foi medido em bancada **antes** de gastar GPU, e o resultado é misto — o que é melhor
+saber agora:
+
+| cenário | bandit único | conjunto (4) |
+|---|---|---|
+| **não-estacionário** (o braço bom muda de fase) | 0,673 | 0,676 |
+| o mesmo, com a substituição periódica do §4.2 | — | **0,592** |
+| **trava**: 3 braços quase empatados, 12 sementes | 11/12 | **12/12** |
+
+A não-estacionariedade — que é a justificativa que o **paper** dá — o conjunto não resolve:
+empate. A janela deslizante do `BanditUCB` já a tratava, e **o argumento original do §2.3
+sobrevive ao próprio teste**. E a substituição periódica *piora*, porque reciclar um membro
+joga fora a evidência dele; entra no código, entra desligada.
+
+O que o conjunto resolve é **trava**, que é a falha que de fato observamos: com braços quase
+empatados, um bandit só às vezes fixa no errado e não sai. Foi o que separou 61,35 (fixou em
+`ω≈π1`, a avaliada) de 24,82 (fixou em `ω≈π2`).
+
+Uma correção de percurso vale registrar: a primeira versão do conjunto dava aos membros só
+`c` diferente, e ficou **mais** concentrada que um bandit só no caso empatado — membros que
+veem os mesmos retornos com a mesma janela produzem estimativas idênticas, e clones não
+diversificam. O paper pede «different learning rates *and* discretization accuracy»; a
+janela é a taxa de aprendizado deste bandit. Com janelas de 128 a 32 pareadas aos `c`, a
+discordância passou de 0,000 para 0,095 e o `p_top` no caso empatado caiu de 0,432 para
+0,245.
+
+### Como os braços atribuem
+
+`fiel_ao_paper` junta as três; `H1`/`H2`/`H3` isolam uma de cada vez sobre a
+`bala_de_prata`. **Todos mantêm `lr_start = 1e-4`**: o `bala_de_ouro` provou que baixar para
+3e-5 compra o orçamento cheio (38.429 atualizações) e perde o aprendizado (28,53, curva
+ainda subindo devagar no último passo). Se a H1 estiver certa, o orçamento volta sozinho —
+sem tronco compartilhado não há conflito de gradiente para inflar o KL.
+
+E a régua continua sendo a da §2.14: **com ±36 pontos de ruído, um braço de uma semente não
+prova nada.** Se algum sair da banda [24,8 – 61,4], vale as três sementes; se nenhum sair, a
+resposta do repositório é que o LBC não transfere para este domínio, e a linha da arena é
+essa, com a variância como manchete.
+
+---
+
+## 2.16 A auditoria das oito execuções — a cobertura, e o enterro do orçamento de gradiente
+
+As §2.11 a §2.15 são o registro de cinco iterações girando botões: `lr`, minilote,
+concentração de `ω`, contabilidade do KL, tronco compartilhado, novidade, população de
+bandits. Cada uma tinha um argumento honesto e nenhuma moveu a agulha para fora da banda de
+ruído. Em vez de girar o sexto botão, paramos e auditamos as **oito execuções de uma vez**,
+procurando o que separa as boas das ruins — não o que a teoria diz que deveria separar.
+
+| execução | score | fome | cobertura | atualizações |
+|---|---:|---:|---:|---:|
+| `conc49_bala_de_prata` | 61,35 | 0,003 | **0,95** | 4.636 |
+| `conc100_bala_de_platina` | 43,33 | 0,149 | 0,39 | 4.355 |
+| `H_shaping` | 42,77 | 0,104 | **0,92** | 2.470 |
+| `resnet_small` (a primeira corrigida) | 38,82 | 0,049 | **0,96** | 938 |
+| `bala_de_ouro` | 28,53 | 0,206 | 0,04 | **9.611** |
+| `conc49_bala_de_prata_antigo` | 24,82 | 0,652 | 0,23 | 4.205 |
+| `fiel_ao_paper` | 1,58 | 0,998 | 0,00 | 3.400 |
+| `antes_das_correcoes` | 0,57 | 1,000 | 0,19 | 9.856 |
+
+`fome` é `final.fim_fome`, a fração dos 1.000 episódios de avaliação que terminaram sem
+comer. `cobertura` é a fração de iterações em que o braço de topo do bandit tinha `ω`
+concentrado na política **avaliada** — reconstruída de `mab_braco_top` com
+`braço % len(padrões) == indice_alvo`.
+
+```
+r(score, fome)         = −0,94        r(score, cobertura)    = +0,77
+r(fome, cobertura)     = −0,73        r(score, atualizações) = −0,40
+```
+
+### O que morreu aqui
+
+**A tese do orçamento de gradiente.** Eu a defendi por três iterações (§2.11, §2.14,
+`docs/ORCAMENTO_DE_GRADIENTE.md`): o LBC treinava com 9% a 49% das atualizações do PPO
+porque o freio de KL disparava cedo, e fechar essa lacuna era o caminho. A correlação medida
+é **negativa**. As duas execuções com o maior orçamento da tabela — 9.611 e 9.856 — marcam
+28,53 e 0,57. E quem a matou foi o `bala_de_ouro`, que fez exatamente o que a tese pedia:
+baixou o `lr` para 3e-5, comprou 9.611 atualizações, e chegou em 28,53 com 4% de cobertura.
+
+Orçamento de gradiente não é irrelevante — é **subordinado**. Mais passos na direção errada
+chegam mais longe na direção errada.
+
+### O mecanismo, que já estava escrito
+
+O docstring do `vtrace` diz, desde antes de alguém precisar dele, que `ρ̄` decide o **ponto
+fixo** do crítico: com `ρ̄ = 1` ele converge para o valor da política de **comportamento**,
+não da alvo. `ρ̄ = 1` foi o valor usado nas **oito** execuções.
+
+Enquanto `μ ≈ π_alvo`, isso dá na mesma. Quando o bandit vai para `ω ≈ π₂`:
+
+1. o crítico de `π_alvo` passa a estimar o valor de **outra política**;
+2. `π_alvo` deriva para o atrator de andar em círculo (a mesma morte da `π₂` do
+   `H_shaping`, §2.13 — com γ alto e sem sinal denso, não terminar vale mais que jogar);
+3. e **nada no alvo de valor sabe que isso é ruim**, porque a punição de fome mora em
+   estados que o comportamento nunca visita.
+
+É por isso que o PPO nunca cai nele: sendo *on-policy*, a cobertura é 100% por construção.
+E é por isso que a mesma configuração na mesma semente deu 61,35 e 24,82 — não é ruído de
+inicialização, é **em que braço o bandit se prendeu**, e a partir daí duas execuções
+diferentes.
+
+### O que isso não é
+
+Não é o canal de fome. `docs/CANAL_DE_FOME.md` já mediu a alternativa de dar a fome ao
+agente pela observação: PPO 69,73 **com** contra 81,50 **sem**, e `comparable=False` por
+mudar o espaço de observação. Aqui não se toca na observação; toca-se em quem gera os dados
+e em qual política o crítico estima.
+
+### As duas correções, e por que são independentes
+
+**(A) Piso de cobertura** (`LBCConfig.cobertura_alvo`) — uma fração dos ambientes usa sempre
+`ω` concentrado na avaliada. A faixa de `τ` que o bandit escolheu é **mantida**; só o padrão
+de `ω` é trocado, porque `τ` já foi medido saturando em 4 (§2.12) e não é onde o problema
+está. O meta-controlador segue livre nos outros `1 − cobertura_alvo`.
+
+Isto é um desvio nosso, e vale dizer por quê é honesto: **o paper não avalia uma política
+só** — todas as `N` importam, e o comportamento híbrido é o produto. A arena avalia
+`π_alvo`, e é ela que entra na tabela. Essa assimetria é **nossa**, não do LBC. Garantir
+cobertura do que se mede corrige o nosso protocolo de avaliação, não a escolha do
+meta-controlador.
+
+O padrão é 25%, e não mais, porque as quatro execuções boas ficaram entre 92% e 96% de
+cobertura **emergente**: o piso não precisa ser alto, precisa **existir**. `cobertura_50`
+mede se mais é melhor ou se começa a estrangular o espaço de comportamento.
+
+**(B) `ρ̄` acima de 1** — o parâmetro que literalmente decide se o crítico de `π_alvo` estima
+`π_alvo` ou `μ`, e que nunca foi tocado. O preço é variância: `razao_truncada` já marca 0,23
+com o teto em 1, ou seja **um quarto das amostras está saturado**, e soltar o teto solta
+essa variância dentro do alvo de valor. Medido em bancada, uma iteração, 512 ambientes:
+
+| `ρ̄` | `razao_truncada` | `ev` | `vf` |
+|---:|---:|---:|---:|
+| 1 | 0,237 | **+0,039** | 0,031 |
+| 2 | 0,054 | −0,046 | 0,055 |
+| 4 | 0,016 | −0,053 | 0,082 |
+| ∞ | 0,000 | −0,057 | **0,246** |
+
+O parâmetro chega ao V-trace — a saturação some como devia. Mas a perda de valor cresce
+**oito vezes** de `ρ̄ = 1` para `ρ̄ = ∞`, e a variância explicada, que já é fraca na primeira
+iteração, vira negativa. Isto é uma iteração de uma rede não treinada e não prova que o
+crítico não se recupera; prova que **o preço existe e é grande**, e é por isso que o padrão
+é o (A) e não o (B). `razao_truncada` e `ev` são os números a olhar durante a execução: se
+`ev` não subir, a variância ganhou.
+
+As duas atacam o mesmo mecanismo por lados opostos: (A) muda **quem se visita**, (B) muda
+**o que o crítico estima**. `cobertura_e_rho` existe para o caso de cada uma sozinha mover
+metade da agulha, mas **não é o padrão** — com as duas juntas não há atribuição possível.
+
+### A régua, de novo
+
+Com 36,5 pontos de amplitude na **mesma** configuração e **mesma** semente, **um braço em
+três sementes vale mais que três braços em uma semente**. `cobertura_25` nas sementes 0, 1 e
+2 antes de qualquer outro braço daqui. Se a mediana das três não sair da banda
+[24,8 – 61,4], a cobertura também era ruído, e a linha do LBC na arena é a variância.
+
+### O que a auditoria mudou no instrumento
+
+`fim_fome` sai do `avaliar()` desde sempre e era **descartado** no `rec.log` da avaliação
+periódica — sobrevivia só no `final`. A correlação mais forte do repositório (−0,94) só foi
+possível porque o número existe no fim; na **curva** ele não existia, e não dava para ver
+uma execução *entrar* no atrator de fome, só o cadáver. Agora é `eval_fim_fome`, em todas as
+avaliações e para todos os agentes.
+
+E `collect()` passa a logar `cobertura_alvo` — a medida que esta auditoria teve de
+reconstruir de fora, a posteriori, a partir de `mab_braco_top`.
+
+### E um terceiro instrumento estava quebrado: o freio de KL
+
+Olhando o `fiel_ao_paper` de perto para explicar o 1,58, apareceu isto:
+
+```
+kl mediana = 0,127   p95 = 8,9   máximo = 2,08e5   (kl_max chegou a 6,2e5)
+91% das iterações acima do teto de 0,03;  atualizações: 44 de 128 em média
+no pico:  kl = 2,08e5   clipfrac = 0,25   razao_media = 1,03   entropia_alvo = 0,059
+```
+
+`clipfrac = 0,25` e `razao_media = 1,03` dizem que a política tinha andado **normalmente**.
+Um KL de 2×10⁵ ao lado disso não é uma política em fuga — é um **instrumento quebrado**.
+
+O estimador k3 (`exp(r) − 1 − r`, o do PPO) só estima `KL(π_ref ‖ π)` quando as amostras vêm
+de `π_ref`. No PPO vêm, porque ele é *on-policy*. **Aqui vêm de `μ`**, a mistura. O que o k3
+calcula então pesa cada ação por `μ(a)` em vez de `π_ref(a)`: uma ação que `π_ref` quase
+nunca toma mas que `μ` toma direto entra com peso enorme, `log_razao` chega a 13 e
+`exp(13) ≈ 4×10⁵`. Com `entropia_alvo = 0,059` — a política já quase determinística — isso
+acontece o tempo todo.
+
+**É a mesma assimetria desta seção, um andar acima**: um estimador off-policy usado como se
+fosse on-policy. E as consequências são as três que estavam na mesa há cinco iterações:
+
+- o freio disparava em 91% das iterações e comia dois terços do orçamento de gradiente —
+  o sintoma que a §2.11 e a §2.14 tentaram consertar pelo `lr` e pelo minilote, tratando o
+  ponteiro em vez do medidor;
+- `politicas_ativas` caía para zero cedo, e as três cabeças paravam de ser empurradas;
+- `kl` e `kl_max` na curva eram ilegíveis, então nenhuma das cinco iterações anteriores
+  conseguiu usá-los como evidência.
+
+Aqui não há por que **estimar**: `logp_all` inteiro já está no grafo e a soma sobre as
+quatro ações é exata, não-negativa e sem variância nenhuma.
+
+```python
+p_ref = tf.where(mask3, tf.exp(logp_all_ref), 0.0)
+kl_p  = tf.reduce_mean(tf.reduce_sum(p_ref * (logp_all_ref - logp_all), -1), axis=0)
+```
+
+Medido em bancada, os dois estimadores **no mesmo lote**, antes e depois de uma atualização
+de verdade (256 ambientes, `resnet_tiny`, entropia empurrada para baixo de propósito com
+`ent_coef_max = 0,005`, freio de KL solto para deixar a política andar):
+
+| iteração | `entropia_alvo` | k3 sob `μ` | KL exato | k3 / exato |
+|---:|---:|---:|---:|---:|
+| 1 | 1,050 | 4,21e−3 | 4,00e−3 | **1,1×** |
+| 3 | 0,874 | 1,26e−3 | 1,19e−3 | 1,1× |
+| 6 | 0,811 | 4,68e−3 | 5,03e−3 | 0,9× |
+| 12 | 0,628 | 8,22e−3 | 4,97e−3 | 1,7× |
+| 18 | 0,451 | 1,04e−2 | 2,80e−3 | 3,7× |
+| 24 | 0,336 | 1,27e−2 | 3,18e−3 | 4,0× |
+| 30 | 0,251 | 1,01e−2 | 2,56e−3 | **3,9×** |
+
+Enquanto a política é larga os dois **concordam** — o k3 é válido ali, e é por isso que o
+erro passou cinco iterações sem aparecer. À medida que ela satura, o k3 sobe e o KL de
+verdade não: o viés é monótono na saturação, e no `fiel_ao_paper` a `entropia_alvo` terminou
+em **0,059**, muito além da borda direita desta tabela.
+
+Esta bancada são 30 iterações de uma rede pequena e o `log_razao` máximo dela mal passa de
+1,0 — ela **não** reproduz os 2×10⁵ da execução real, e não é isso que ela pretende. O que
+ela mostra é a direção e a causa: o viés existe, é do sinal certo, e cresce exatamente com a
+variável que a execução real levou ao extremo.
+
+Isto **não** é o consertar-o-orçamento da §2.11 outra vez, e a diferença importa: lá eu
+queria mais atualizações porque achava que mais atualizações era o objetivo, e a auditoria
+mostrou `r(score, atualizações) = −0,40`. Aqui o orçamento nem é o alvo — o alvo é que o
+número que o freio lê signifique o que ele diz significar. Se as atualizações subirem junto,
+é efeito colateral, e a §2.16 já disse que efeito colateral não é evidência.
+
+---
+
+## 2.17 As três sementes do `cobertura_25` — o freio quebrado era estrutural
+
+| semente | score | fome | `cobT` | `cobL` | upd/it | `clipfrac` | `ent_coef` no teto | `H_alvo` fim |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| seed0 | 16,47 | 0,713 | 0,60 | 0,54 | 124,8 | 0,33 | 70% | 0,091 |
+| seed1 | **46,63** | 0,231 | 0,91 | 0,81 | 125,5 | 0,35 | 39% | 0,140 |
+| seed2 | 15,89 | 0,775 | 0,04 | 0,51 | 128,0 | 0,43 | 78% | 0,032 |
+| — `bala_de_prata`, o controle | **61,35** | 0,003 | 0,95 | — | **60,2** | **0,17** | **3%** | **0,159** |
+
+Mediana 16,5, **abaixo** da banda histórica [24,8 – 61,4]. Pela régua que esta seção mesma
+escreveu, isso é um resultado negativo e não uma flutuação.
+
+### Primeiro: o teste não respondeu a pergunta que fazia, e a culpa é minha
+
+Eu embarquei **duas** mudanças no mesmo pacote — o piso de cobertura e a correção do
+estimador de KL — e mandei rodar. É exatamente o erro que a §2.16 tinha acabado de proibir,
+uma linha antes, no nível do braço; eu o cometi um andar abaixo, no nível do código. Não dá
+para atribuir estes 16,5 ao piso de cobertura, e não dá para absolvê-lo.
+
+### O que as três compraram no lugar
+
+Uma comparação **controlada** do orçamento de gradiente, que até aqui era só uma correlação
+sobre execuções heterogêneas. A cadeia inteira, com cada elo medido:
+
+```
+o KL corrigido para de disparar por engano   →   upd/it: 60 vira 125
+→  a política anda longe de onde o lote foi coletado   (clipfrac 0,17 → 0,33–0,43)
+→  a entropia desaba PASSANDO do teto da realimentação
+   (`ent_coef` pregado em 0,15 por 70–78% das iterações, e `H_alvo` cai abaixo do
+    `ent_alvo` de 0,10 assim mesmo — a malha saturou e perdeu)
+→  a política avaliada satura   →   atrator de fome   →   o score desaba
+```
+
+E, pela primeira vez, o colapso é **visível na curva**, porque `eval_fim_fome` passou a ser
+logado (§2.16). A seed0, avaliação por avaliação:
+
+| passo | 0,5 M | 1,5 M | 2,5 M | 3,0 M | 3,5 M | 4,0 M | 5,0 M |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| score | 24,0 | 39,7 | 40,9 | 32,1 | 18,4 | 15,0 | 16,5 |
+| fome | 0,03 | 0,02 | 0,03 | **0,25** | **0,64** | **0,76** | 0,71 |
+
+Pico de 44,8 em 1,8 M, e daí para baixo. **Isto não é undertraining** — é a hipótese que a
+§2.11 e a §2.14 perseguiram por três iterações, e ela está morta pela terceira vez. É
+*overtraining com colapso*, e ele começa depois do pico.
+
+### A conclusão desconfortável
+
+**O freio quebrado era estrutural.** Ele disparava pelo motivo errado e cortava a
+atualização pelo motivo certo. O estimador enviesado da §2.16 era, sem que ninguém tivesse
+decidido isso, o único mecanismo segurando o reuso do lote — e a realimentação de entropia,
+que deveria ser esse mecanismo, satura o próprio teto e perde.
+
+Consertar o instrumento sem repor a função dele foi o que quebrou as três execuções. A
+correção do KL continua certa — um número que dizia 2,08e5 sobre uma política que tinha
+andado normalmente não pode ficar no código —, mas ela **não era neutra**, e eu a tratei
+como se fosse.
+
+E isso fecha a §2.16 por outro lado: `r(score, atualizações) = −0,40` deixou de ser
+correlação entre execuções diferentes e virou comparação controlada. Mais gradiente sobre o
+**mesmo** lote é ativamente nocivo aqui, e agora se sabe por onde ele faz o estrago.
+
+### A reposição, e por que ela não é uma concessão
+
+O corte volta como **orçamento declarado**, não como efeito colateral de um estimador
+enviesado: `epochs` 4 → 2 dá 64 atualizações de teto, ao lado das 60,2 que a `bala_de_prata`
+de fato recebeu. Determinístico, sem estimador e sem malha de controle no meio.
+
+O `docs/ORCAMENTO_DE_GRADIENTE.md` manda **declarar e estreitar** — cada algoritmo recebe o
+maior orçamento que a sua definição permite, e o número vai para a tabela. E a linhagem do
+LBC é o IMPALA, que faz **um** passe por rollout: as quatro épocas sempre foram o desvio
+(§2.7 as justifica pelo contrato de orçamento, não pelo método). Duas épocas são menos
+desvio que quatro, não mais.
+
+### Os braços, e o que cada um atribui
+
+| braço | muda | responde |
+|---|---|---|
+| `cobertura_25_epocas2` (padrão) | `epochs` 4 → 2 | repor o corte conserta o colapso? |
+| `cobertura_25_epocas1` | `epochs` → 1 | o eixo é monotônico? (o IMPALA ao pé da letra) |
+| `cobertura_25_kl_curto` | `target_kl` → 0,0075 | e se o corte voltar adaptativo, com o número certo? |
+| `epocas2_sem_cobertura` | tira o piso | o piso de cobertura vale alguma coisa? |
+
+**O grupo de controle já existe**: as três sementes desta seção, mesma configuração, mesmo
+código, 125 upd/it. `cobertura_25_epocas2` muda `epochs` e nada mais — a atribuição que a
+rodada anterior não teve, esta tem de graça.
+
+`epocas2_sem_cobertura` é o contrafactual que separa cobertura de épocas de vez, e existe
+porque a §2.16 pode estar errada: se ele empatar com o `cobertura_25_epocas2`, o piso não
+fez nada e `cobertura` era coincidência de oito pontos. Rodar depois de o padrão fechar as
+três sementes, não junto.
+
+E a régua não mudou: **um braço em três sementes**. A seed1 sozinha marcou 46,63 — dentro da
+banda — e teria "confirmado" o piso de cobertura se eu tivesse rodado só ela.
+
+---
+
+## 2.18 `epochs` 4 → 2 — duas sementes disseram sim, a terceira disse não
+
+> **Esta seção foi escrita com duas sementes e revisada quando a terceira chegou.** A
+> primeira versão dizia "o efeito é +10,9 e +11,0, mesma direção, magnitude praticamente
+> idêntica" e tratava a questão como resolvida. A seed2 deu **−0,56**. O texto abaixo é o
+> que sobra depois dela; a §2.19 é o que ela ensinou.
+
+Três sementes, pareadas com o controle da §2.17:
+
+| semente | controle (`epochs=4`) | `epocas2` | Δ | pico → final (controle) | pico → final (`epocas2`) |
+|---|---:|---:|---:|---:|---:|
+| seed0 | 16,47 | **27,33** | **+10,86** | 44,8 → 16,5 (−28,3) | 27,3 → 27,3 (**0,0**) |
+| seed1 | 46,63 | **57,67** | **+11,04** | 56,1 → 46,6 (−9,4) | 57,7 → 57,7 (**0,0**) |
+| seed2 | 15,89 | 15,34 | **−0,56** | 28,6 → 15,9 (−12,7) | 24,6 → 15,3 (−9,3) |
+
+```
+Δ: média +7,12   dp 6,65   t ≈ 1,85 com 3 pares   sinal consistente: NÃO
+```
+
+**Não está confirmado.** Pela régua desta investigação, dois acertos e um nulo com dp maior
+que metade da média é "promissor", não "estabelecido" — e a mediana subindo de 16,47 para
+27,33 não compra o que a média não paga.
+
+O que **é** sólido nas duas que subiram: o colapso desapareceu (melhor checkpoint = último,
+curva monótona até 5 M, fome 0,713 → 0,145). Na seed2 não desapareceu: pico 24,6 em 2,3 M e
+queda de 9,3 até o fim, com fome 0,852.
+
+| | `clipfrac` | `ent_coef` no teto | `H_alvo` fim | `ev` |
+|---|---:|---:|---:|---:|
+| controle seed0 | 0,331 | 70% | 0,091 | 0,962 |
+| `epocas2` seed0 | 0,339 | 86% | 0,103 | 0,959 |
+| controle seed1 | 0,348 | 39% | 0,140 | 0,971 |
+| `epocas2` seed1 | 0,255 | 10% | 0,152 | 0,977 |
+
+A cadeia da §2.17 está confirmada de ponta a ponta: cortar o reuso do lote impediu a
+saturação, e sem saturação não há atrator de fome. **A tese do orçamento de gradiente da
+§2.11 está enterrada com evidência pareada, não com correlação.**
+
+### O número que muda a pergunta
+
+```
+atualizações totais:   epocas2 seed0  4.914      epocas2 seed1  4.928
+                       bala_de_prata  4.636
+```
+
+**O orçamento total ficou igual.** As `epochs=2` gastam 64 atualizações por iteração sem
+freio; a `bala_de_prata` gastava 60,2 de um teto de 128 porque o freio quebrado cortava. Duas
+rotas, o mesmo lugar.
+
+E com a seed2 na conta, `r(score, atualizações)` sobre as doze execuções caiu para **−0,15**:
+o orçamento de gradiente deixou de ser o vilão da §2.11 e passou a ser simplesmente **não a
+variável** — nem a favor nem contra. Cinco iterações desta investigação foram gastas nele.
+
+E isso reescreve a pergunta que sobra. O gap para a `bala_de_prata` (57,67 contra 61,35)
+**não é mais orçamento**, e também não é cobertura: `cobT` é 0,95 nas duas. O que separa as
+duas é uma coisa só:
+
+| | score | fome | colisão |
+|---|---:|---:|---:|
+| `epocas2` seed1 | 57,67 | **0,218** | 0,782 |
+| `bala_de_prata` | 61,35 | **0,003** | 0,997 |
+
+Setenta vezes mais mortes por fome em um score comparável. Parte disso é mecânico e não é
+patologia — cobra mais longa sobrevive mais e encosta mais no truncamento —, mas 0,003 mostra
+que dá para chegar nesse score morrendo **só** de colisão. O que sobrou para explicar não é
+mais o freio nem o meta-controlador: é o `shaping` e o γ da política avaliada.
+
+### As duas que subiram ainda estavam subindo no apito
+
+A seed0 e a seed1 terminam com o melhor checkpoint sendo o último e a curva em subida. Nessas
+duas, e só nessas, **"undertrained" é o diagnóstico honesto** — e a forma da curva é que diz
+isso, não a contagem de atualizações. A §2.11 e a §2.14 usaram a palavra três vezes olhando
+para o número errado. A seed2 continua sendo o caso oposto: ela ainda cai depois do pico.
+
+Isso enfraquece a previsão que eu tinha feito para o `cobertura_25_epocas1`: com o orçamento
+total agora empatado com o da melhor execução, cortar para uma época **corta o total pela
+metade** (~2,5 mil atualizações), abaixo do ponto que acabou de funcionar. O eixo não é
+"menos reuso é sempre melhor" — é "reuso alto satura", e esse limite já foi encontrado. O
+`epocas1` passa de teste discriminante a verificação do outro lado do vale, e não é
+prioridade.
+
+### O que a seed2 diz, e é o oposto do que eu queria que ela dissesse
+
+A seed2 falha do mesmo jeito nas duas condições, e **não é saturação**:
+
+| | score | `cobT` | `cobL` | fome | `H_fim` | `ec` no teto | `clipfrac` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `epocas2` seed1 | 57,67 | 0,95 | 0,79 | 0,218 | 0,152 | 10% | 0,255 |
+| `epocas2` seed0 | 27,33 | 0,92 | 0,67 | 0,145 | 0,103 | 86% | 0,339 |
+| `epocas2` seed2 | 15,34 | **0,14** | 0,56 | **0,852** | 0,092 | 86% | 0,340 |
+
+A seed0 e a seed2 têm os indicadores de saturação **idênticos** (`H_fim` 0,103 × 0,092, `ec`
+no teto 86% nas duas, `clipfrac` 0,339 × 0,340) e diferem por 12 pontos de score. O que as
+separa é `cobT`: 0,92 contra 0,14. Rastreando o braço de topo do bandit por quinto do treino:
+
+```
+seed0:  cobT por quinto = 0,60  1,00  1,00  1,00  1,00     (achou π_alvo e ficou)
+seed2:  cobT por quinto = 0,13  0,53  0,07  0,00  0,00     (foi para π0 em 2,5 M e nunca voltou)
+```
+
+**São duas falhas dissociáveis**, e as `epochs=2` só tocam numa. Saturação: consertada nas
+três. Bandit travado no braço errado: intocada, e na seed2 ela domina.
+
+### E o piso de cobertura, na sua forma forte, está refutado
+
+A seed2 tinha `cobL = 0,56` — **mais da metade dos ambientes** se comportando como `π_alvo`,
+que é exatamente o que o piso da §2.16 existe para garantir. E ela morreu de fome em 85% dos
+episódios, com colapso depois do pico.
+
+O mecanismo da §2.16 dizia que a cobertura do comportamento é o que o crítico precisa. Metade
+dos ambientes cobrindo não salvou. E o número que **prevê** o score nas doze execuções não é
+o `cobL` que o piso controla — é o `cobT` que ele **não** controla:
+
+```
+r(score, fome) = −0,87      Spearman(score, cobT)  = +0,78
+r(score, cobT) = +0,76      Spearman(score, H_fim) = +0,71
+r(score, upd)  = −0,15      r(score, divergencia_populacao) = −0,35
+```
+
+Forçar `ω` em 25% dos ambientes muda `cobL` de forma mecânica e deixa `cobT` livre para
+oscilar de 0,04 a 0,95 entre sementes. **A intervenção da §2.16 foi apontada para a variável
+errada** — para a que ela conseguia mexer, não para a que prevê.
+
+(E uma tentação que eu conferi antes de escrever: `divergencia_populacao` parecia monótona com
+o score nas sete execuções que eu tinha olhado primeiro — 12,3 no melhor, 64,2 no pior. Em
+doze, `r = −0,35`. Era padrão em subconjunto, e a `bala_de_platina`, com 43,33 pontos e
+divergência 9,53, é o contraexemplo. Não entra como achado.)
+
+### O próximo braço, e ele tem uma previsão registrada de antes
+
+A falha da seed2 é *travar no braço errado*, e a §2.15 já tinha medido isto **em bancada,
+antes de qualquer execução**: com três braços quase empatados e 12 sementes, o bandit único
+trava no braço errado em **1** delas e o conjunto de quatro em **nenhuma** (11/12 × 12/12).
+Foi por isso que o `PopulacaoDeBandits` entrou no código.
+
+Acabamos de observar exatamente esse evento de 1-em-12, e ele custou 42 pontos. O `n_bandits`
+nunca rodou por cima do estimador de KL corrigido — a única execução com quatro bandits foi o
+`fiel_ao_paper` (1,58), que trazia junto o KL de 2,08e5, os troncos livres e o eixo de
+novidade, e é ininterpretável.
+
+Então: `cobertura_25_epocas2_mabs4`. E de novo **o grupo de controle já existe** — as três
+sementes desta seção, mesmo código, mesmo `epochs`. O braço muda `n_bandits` e nada mais.
+
+As `epochs=2` ficam, apesar de não confirmadas: nas duas sementes em que a saturação era o
+gargalo elas a removeram de forma mecanicamente legível, e na terceira não custaram nada
+(−0,56 é ruído). Manter é a aposta menos arriscada; e se a `seed2` continuar em 15 com quatro
+bandits, o que cai não é `epochs` — é a tese de que o meta-controlador é salvável neste
+domínio.
+
+### E o que fazer se `mabs4` também não mover a seed2
+
+Aí a resposta do repositório é a variância, e ela é publicável: **o LBC neste domínio produz
+15 a 62 pontos com a mesma configuração e o mesmo código**, e a causa está localizada em qual
+braço um bandit de dezesseis braços fixa nos primeiros 2,5 M de passos. Isso é um resultado
+sobre o algoritmo, não uma derrota de engenharia — e é mais honesto que uma linha na arena com
+a melhor de oito execuções.
+
+---
+
+## 2.19 A população de bandits — a previsão registrada bateu no alvo exato, e o efeito não é o esperado
+
+A §2.18 fechou com uma previsão feita em bancada **antes** de qualquer execução (§2.15): o
+bandit único trava no braço errado em 1 de 12 sementes, o conjunto de quatro em 0 de 12. A
+seed2 era o evento de 1-em-12. O `n_bandits = 4` foi apontado exatamente para ela.
+
+**Bateu.** `cobT` por quinto do treino, mesma semente, mesma configuração, só o meta-controlador
+mudando:
+
+```
+epocas2  seed2:  0,13   0,53   0,07   0,00   0,00     travou em π0 aos 2,5 M, nunca voltou
+mabs4    seed2:  0,00   0,07   0,47   0,93   1,00     travou, DESTRAVOU e convergiu para π_alvo
+```
+
+A fome dela caiu de **0,852 para 0,274**, e o score de 15,34 para 23,45. O mecanismo previsto
+é o mecanismo observado, na semente prevista.
+
+### E ainda assim o resultado pareado não é significativo
+
+| semente | `epocas2` | `mabs4` | Δ |
+|---|---:|---:|---:|
+| seed0 | 27,33 | **46,16** | **+18,83** |
+| seed1 | **57,67** | 52,88 | **−4,79** |
+| seed2 | 15,34 | **23,45** | +8,12 |
+
+```
+Δ: média +7,39   dp 11,83   t ≈ 1,08 com 3 pares   sinal consistente: NÃO
+```
+
+Pela régua, não confirmado. Mas o pareamento é a lente errada para o que este braço faz, e é a
+comparação de **grupo** que mostra por quê:
+
+| grupo | sementes | mediana | média | dp | **mínimo** | máximo | `caiu` (pico→final) |
+|---|---|---:|---:|---:|---:|---:|---|
+| `ep4` (controle da §2.17) | 16,47 / 46,63 / 15,89 | 16,47 | 26,33 | 17,58 | **15,89** | 46,63 | −28,3 / −9,4 / −12,7 |
+| `epocas2` | 27,33 / 57,67 / 15,34 | 27,33 | 33,45 | 21,82 | **15,34** | 57,67 | 0,0 / 0,0 / −9,3 |
+| `mabs4` | 46,16 / 52,88 / 23,45 | **46,16** | **40,83** | **15,42** | **23,45** | 52,88 | −1,2 / −2,1 / −3,1 |
+
+O piso subiu de 15,3 para 23,5, a mediana de 27,3 para 46,2, o desvio caiu de 21,8 para 15,4 e
+o **teto caiu** de 57,7 para 52,9. Essa é a assinatura de uma intervenção de **variância**, não
+de desempenho: o conjunto de bandits é seguro, não upside. É exatamente o que a bancada da
+§2.15 disse que ele era — "11/12 × 12/12" é uma afirmação sobre o pior caso — e é o que um
+teste pareado com três amostras não consegue detectar.
+
+E as três agora terminam sem colapso (`caiu` ≤ 3,1), com `H_fim` 0,146 / 0,147 / 0,129 — as
+três acima do `ent_alvo` de 0,10 pela primeira vez — e `ev` 0,976 nas três.
+
+### O efeito não vem da discordância, e isso importa
+
+A hipótese natural era que o conjunto ajudasse por discordar: quatro membros com `c` e janelas
+diferentes explorariam braços diferentes. Medido:
+
+```
+mab_discordancia:  mediana 0,005   máximo 0,12
+```
+
+Praticamente zero. Os quatro membros concordam quase sempre — na prática são quase clones,
+apesar da diversidade de janela que a §2.12 introduziu de propósito. O `p_top` também não
+separa os grupos (0,27–0,44 no conjunto contra 0,30–0,42 no único).
+
+Então o ganho **não** é diversidade de opinião: é a média de quatro estimativas com janelas de
+128 a 32 alisando o UCB o suficiente para ele não se comprometer cedo. O conjunto não descobre
+o braço certo mais rápido — ele demora mais para descartar o certo. Na seed2 isso é literal: os
+dois primeiros quintos são *piores* que os do bandit único (0,00 e 0,07 contra 0,13 e 0,53), e
+os dois últimos são 0,93 e 1,00 contra 0,00 e 0,00.
+
+### O problema com o alvo que estamos perseguindo
+
+Todas as nove execuções desta linha ficam abaixo dos **61,35** da `bala_de_prata`. Mas esse
+número é `n = 1`, está no topo exato da banda histórica, e — o que é pior — **veio de outro
+código**: ele foi medido com o freio de KL quebrado, que lhe dava 60,2 atualizações por
+iteração por acidente.
+
+E o repositório já mediu o que a `bala_de_prata` faz sob o código atual, sem saber: o grupo
+`ep4` **é** a `bala_de_prata` mais o piso de cobertura e o KL corrigido, e deu 16,47 / 46,63 /
+15,89. Ou seja, boa parte dos 61,35 era o corte acidental do freio — que é justamente o que as
+`epochs = 2` repõem de propósito.
+
+Perseguir 61,35 é perseguir uma medição de uma semente feita com um bug. **A referência precisa
+do mesmo `n` que o candidato**, e não tem.
+
+### O próximo teste é uma subtração, e é o mais forte que sobrou
+
+O `mabs4` é hoje a melhor configuração medida com três sementes no repositório. Ele carrega três
+componentes, e um deles teve a forma forte **refutada** na §2.18: o piso de cobertura, que é
+desvio **nosso** em relação ao paper e que não controla a variável que prevê (`cobT`).
+
+Então: `epocas2_mabs4_sem_cobertura`. Se empatar com o `mabs4`, o piso sai — e o resultado fica
+ao mesmo tempo mais simples e **mais fiel ao LBC do paper**. Se ficar abaixo, o piso ganhou o
+lugar dele com evidência, não com a correlação de oito pontos que o originou.
+
+Subtrair é mais forte que somar: um empate aqui remove código e uma perda aqui justifica código,
+e nas duas saídas se aprende algo. O grupo de controle, de novo, já existe — as três sementes
+desta seção, mesmo `epochs`, mesmo `n_bandits`.
+
 ---
 
 ## 3. O que comparar com o quê
@@ -758,6 +1409,8 @@ nada. Quatro números no registro existem para isso:
 | `ganho_da_mistura` | acima de 1 | abaixo de 1 o mapeamento **híbrido** está custando em vez de render — a hipótese central do §4.1 do paper falhando neste domínio |
 | `politicas_ativas` | igual a `n_politicas` | abaixo disso alguma cabeça gasta a região de confiança muito mais rápido que as outras (§2.13) |
 | `kl_max` contra `kl` | próximos | muito acima = uma cabeça agitada; antes do `kl_por_politica` era ela quem decidia quando o treino de **todas** parava |
+| `novidade_media` | entre ~0,6 e ~0,9, caindo | só com `betas`. Colada em 1,0 é bônus de sobrevivência disfarçado — o piso medido é ~0,68 (§2.15) |
+| `mab_discordancia` | lida **junto de** `competencia_pior_membro` | só com `n_bandits > 1`. Zero é **certo** quando um braço é claramente melhor, e é sintoma só com os braços empatados |
 | `atualizacoes` / `epochs_done` | perto de 128 e de 4 | **o número mais importante desta tabela.** Uma fração do orçamento (128) é fome de gradiente: a parada por KL virou o modo normal e o agente vai terminar subtreinado, com `melhor == final` no último passo. Confira `meta.atualizacoes` contra o do PPO — não a curva (§2.11) |
 
 `ev` (variância explicada) é lido como nos outros agentes: mede o crítico da política
