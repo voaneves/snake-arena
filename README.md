@@ -19,6 +19,22 @@ Todos em Keras 3. Todos no mesmo ambiente. Todos no mesmo gráfico.
 > algoritmos estão sendo portados. Este README não contém nenhum número inventado — a tabela de
 > resultados só será preenchida com execuções reais, e as células vazias são vazias de propósito.
 
+<p align="center">
+  <a href="#resultados">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/arena_dark.png">
+      <img src="assets/arena_light.png" alt="Curvas de score por passos de ambiente dos algoritmos, agrupadas por família: gradiente de política, função de valor, modelo do mundo e busca, e o legado de 2019" width="100%">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/arena_vitorias_dark.png">
+    <img src="assets/arena_vitorias_light.png" alt="Quem fecha o tabuleiro: como terminam os 1.000 episódios de avaliação de cada algoritmo (tabuleiro cheio, colisão ou fome)" width="70%">
+  </picture>
+</p>
+
 ---
 
 ## Sumário
@@ -388,8 +404,6 @@ então a tabela por notebook está declarada em
 
 <a name="resultados"></a>
 ## Resultados
-
-![arena](assets/arena_light.png)
 
 **A fonte é [`docs/RESULTADOS.md`](docs/RESULTADOS.md)**, gerada por
 `python -m snakeai.arena --all` — não editar à mão. O resumo abaixo é um recorte dela, com as
