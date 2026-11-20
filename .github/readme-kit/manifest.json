@@ -1,0 +1,58 @@
+{
+  "repo": "snake-arena",
+  "branch": "main",
+  "lang": "pt-BR",
+  "license": "MIT",
+  "name": "Snake Arena",
+  "tagline": "Benchmark reprodutível que compara algoritmos de Reinforcement Learning jogando Snake.",
+  "description": "Benchmark reprodutível que compara 14 algoritmos de Reinforcement Learning no Snake, em Keras 3, sob o mesmo protocolo.",
+  "logo": {
+    "mark": "SA"
+  },
+  "buttons": [
+    {
+      "id": "landing",
+      "text": "Ver a página",
+      "kind": "primary",
+      "font": "sans",
+      "href": "https://voaneves.github.io/snake-arena/",
+      "landing": false
+    },
+    {
+      "id": "results",
+      "text": "Ver os resultados",
+      "kind": "secondary",
+      "font": "sans",
+      "href": "https://github.com/voaneves/snake-arena#resultados",
+      "landing_kind": "primary"
+    },
+    {
+      "id": "hire",
+      "text": "Vamos conversar",
+      "kind": "primary",
+      "font": "sans",
+      "href": "https://voaneves.com/#contato",
+      "landing": false
+    },
+    {
+      "id": "site",
+      "text": "voaneves.com",
+      "kind": "secondary",
+      "font": "sans",
+      "href": "https://voaneves.com/",
+      "landing": false
+    }
+  ],
+  "features": [
+    "14 algoritmos reimplementados em Keras 3, no mesmo ambiente e orçamento de passos.",
+    "Avaliação de 1.000 episódios greedy, com piso aleatório medido.",
+    "Métrica de score (comida comida), nunca comprimento."
+  ],
+  "landing": true,
+  "live_url": "https://voaneves.github.io/snake-arena/",
+  "hire_href": "https://voaneves.com/#contato",
+  "image": {
+    "src": "https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/arena_light.png",
+    "alt": "Curvas de score por passos de ambiente dos algoritmos de Reinforcement Learning"
+  }
+}

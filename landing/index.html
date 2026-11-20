@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snake Arena - Benchmark reprodutível que compara algoritmos de Reinforcement Learning jogando Snake.</title>
+<meta name="description" content="Benchmark reprodutível que compara 14 algoritmos de Reinforcement Learning no Snake, em Keras 3, sob o mesmo protocolo.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4ead4">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#121110">
+<link rel="canonical" href="https://voaneves.github.io/snake-arena/">
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20512%20512%22%20width%3D%22512%22%20height%3D%22512%22%20role%3D%22img%22%20aria-label%3D%22Snake%20Arena%20logo%22%3E%20%20%3Cpath%20fill%3D%22%230a0a0a%22%20d%3D%22M256%208a248%20248%200%200%200%200%20496Z%22%2F%3E%20%20%3Cpath%20fill%3D%22%23f4ead4%22%20d%3D%22M256%208a248%20248%200%200%201%200%20496Z%22%2F%3E%20%20%3Ccircle%20cx%3D%22256%22%20cy%3D%22256%22%20r%3D%22248%22%20fill%3D%22none%22%20stroke%3D%22%230a0a0a%22%20stroke-width%3D%2216%22%2F%3E%20%20%3Cdefs%3E%20%20%20%20%3CclipPath%20id%3D%22vn-l%22%3E%3Crect%20x%3D%220%22%20y%3D%220%22%20width%3D%22256%22%20height%3D%22512%22%2F%3E%3C%2FclipPath%3E%20%20%20%20%3CclipPath%20id%3D%22vn-r%22%3E%3Crect%20x%3D%22256%22%20y%3D%220%22%20width%3D%22256%22%20height%3D%22512%22%2F%3E%3C%2FclipPath%3E%20%20%3C%2Fdefs%3E%20%20%3Cpath%20fill%3D%22%23f4ead4%22%20clip-path%3D%22url%28%23vn-l%29%22%20d%3D%22M197.4%20294.4Q187.4%20294.4%20181.1%20291.5Q174.8%20288.5%20171.1%20285.7Q167.5%20282.8%20166.2%20282.8Q165.4%20282.8%20163.8%20284.6Q162.1%20286.4%20160.2%20288.8Q158.3%20291.1%20156.6%20293Q154.9%20294.8%20154%20294.8Q153.4%20294.8%20152.7%20294.3Q152%20293.8%20151.7%20292.9L143.7%20246.6Q143.6%20246%20143.6%20245.7Q143.6%20245.3%20143.9%20245.1Q144.2%20244.9%20144.6%20245.1Q145%20245.4%20145.2%20245.9Q154.3%20264.2%20162.6%20274.2Q171%20284.3%20179.1%20288.3Q187.1%20292.2%20195%20292.2Q206.7%20292.2%20213.6%20285.9Q220.6%20279.5%20220.6%20267.2Q220.6%20259.7%20217.4%20253.3Q214.3%20246.9%20206.9%20241.6Q199.5%20236.2%20186.6%20231.5Q169.6%20225.5%20159.5%20218.3Q149.4%20211.2%20144.9%20202.3Q140.4%20193.5%20140.4%20182.6Q140.4%20169.9%20146.8%20160.2Q153.3%20150.5%20164.6%20145Q175.9%20139.6%20190.4%20139.6Q199.3%20139.6%20205.3%20141.8Q211.2%20144%20214.6%20146.2Q218.1%20148.4%20219.7%20148.4Q221.1%20148.4%20223.9%20146.1Q226.7%20143.8%20229.5%20141.5Q232.2%20139.2%20233.3%20139.2Q233.8%20139.2%20234.2%20139.5Q234.7%20139.9%20234.8%20140.7L246.3%20186.6Q246.4%20187.2%20246.3%20187.7Q246.3%20188.1%20245.9%20188.3Q245.6%20188.3%20245.3%20188.1Q244.9%20187.9%20244.7%20187.5Q234.9%20169.5%20226.3%20159.6Q217.7%20149.6%20209.4%20145.7Q201.1%20141.7%20192.2%20141.7Q181%20141.7%20173.7%20148.9Q166.5%20156.1%20166.5%20168.8Q166.5%20176.7%20169.5%20183.2Q172.4%20189.7%20179.6%20195.2Q186.8%20200.7%20199.1%20205.1Q216.7%20211.6%20226.9%20218.7Q237.1%20225.9%20241.4%20234.3Q245.7%20242.7%20245.7%20252.8Q245.7%20264.4%20240%20273.9Q234.3%20283.3%20223.4%20288.9Q212.6%20294.4%20197.4%20294.4ZM295.7%20234.1H350.4L350.8%20236.2H295ZM301.5%20291.4Q301.5%20291.5%20301.3%20291.8Q301.1%20292.1%20300.8%20292.1H266.5Q266.1%20292.1%20265.9%20291.8Q265.7%20291.6%20265.7%20291.4Q265.7%20290.9%20266%20290.8Q266.3%20290.6%20266.6%20290.6L270.6%20289.4Q274%20288.1%20277.5%20284.4Q281%20280.7%20283.4%20272.8L318.1%20154.8Q319.3%20150.5%20318.1%20148Q316.9%20145.5%20313.5%20144.1Q312.4%20143.2%20311.8%20143Q311.2%20142.8%20311.2%20142.5Q311.2%20142%20311.5%20141.9Q311.7%20141.8%20312.2%20141.8H354Q354.5%20141.8%20354.7%20141.9Q354.9%20142%20354.9%20142.5Q354.9%20142.8%20354.4%20143.1Q353.9%20143.5%20352.6%20143.9Q350.1%20144.3%20349.5%20145.3Q348.9%20146.4%20349.9%20149.2L393.1%20284.9Q394%20287.5%20395.7%20288.8Q397.3%20290.1%20399.8%20290.4Q400.4%20290.6%20400.7%20290.7Q401%20290.9%20401%20291.4Q401%20291.5%20400.8%20291.8Q400.6%20292.1%20400%20292.1H352.7Q352.3%20292.1%20352%20291.8Q351.7%20291.5%20351.7%20291.4Q351.7%20290.9%20352%20290.8Q352.4%20290.7%20353%20290.6L358.1%20289.8Q360.7%20289.2%20361.4%20287.7Q362%20286.3%20361.1%20283.6L319.8%20153.1L322.2%20147.3L285.4%20273.2Q284.1%20277.6%20285.3%20280.8Q286.5%20284%20289.6%20286.1Q292.6%20288.3%20297.1%20289.7L300.4%20290.6Q301%20290.8%20301.3%20290.9Q301.5%20291.1%20301.5%20291.4Z%22%2F%3E%20%20%3Cpath%20fill%3D%22%230a0a0a%22%20clip-path%3D%22url%28%23vn-r%29%22%20d%3D%22M197.4%20294.4Q187.4%20294.4%20181.1%20291.5Q174.8%20288.5%20171.1%20285.7Q167.5%20282.8%20166.2%20282.8Q165.4%20282.8%20163.8%20284.6Q162.1%20286.4%20160.2%20288.8Q158.3%20291.1%20156.6%20293Q154.9%20294.8%20154%20294.8Q153.4%20294.8%20152.7%20294.3Q152%20293.8%20151.7%20292.9L143.7%20246.6Q143.6%20246%20143.6%20245.7Q143.6%20245.3%20143.9%20245.1Q144.2%20244.9%20144.6%20245.1Q145%20245.4%20145.2%20245.9Q154.3%20264.2%20162.6%20274.2Q171%20284.3%20179.1%20288.3Q187.1%20292.2%20195%20292.2Q206.7%20292.2%20213.6%20285.9Q220.6%20279.5%20220.6%20267.2Q220.6%20259.7%20217.4%20253.3Q214.3%20246.9%20206.9%20241.6Q199.5%20236.2%20186.6%20231.5Q169.6%20225.5%20159.5%20218.3Q149.4%20211.2%20144.9%20202.3Q140.4%20193.5%20140.4%20182.6Q140.4%20169.9%20146.8%20160.2Q153.3%20150.5%20164.6%20145Q175.9%20139.6%20190.4%20139.6Q199.3%20139.6%20205.3%20141.8Q211.2%20144%20214.6%20146.2Q218.1%20148.4%20219.7%20148.4Q221.1%20148.4%20223.9%20146.1Q226.7%20143.8%20229.5%20141.5Q232.2%20139.2%20233.3%20139.2Q233.8%20139.2%20234.2%20139.5Q234.7%20139.9%20234.8%20140.7L246.3%20186.6Q246.4%20187.2%20246.3%20187.7Q246.3%20188.1%20245.9%20188.3Q245.6%20188.3%20245.3%20188.1Q244.9%20187.9%20244.7%20187.5Q234.9%20169.5%20226.3%20159.6Q217.7%20149.6%20209.4%20145.7Q201.1%20141.7%20192.2%20141.7Q181%20141.7%20173.7%20148.9Q166.5%20156.1%20166.5%20168.8Q166.5%20176.7%20169.5%20183.2Q172.4%20189.7%20179.6%20195.2Q186.8%20200.7%20199.1%20205.1Q216.7%20211.6%20226.9%20218.7Q237.1%20225.9%20241.4%20234.3Q245.7%20242.7%20245.7%20252.8Q245.7%20264.4%20240%20273.9Q234.3%20283.3%20223.4%20288.9Q212.6%20294.4%20197.4%20294.4ZM295.7%20234.1H350.4L350.8%20236.2H295ZM301.5%20291.4Q301.5%20291.5%20301.3%20291.8Q301.1%20292.1%20300.8%20292.1H266.5Q266.1%20292.1%20265.9%20291.8Q265.7%20291.6%20265.7%20291.4Q265.7%20290.9%20266%20290.8Q266.3%20290.6%20266.6%20290.6L270.6%20289.4Q274%20288.1%20277.5%20284.4Q281%20280.7%20283.4%20272.8L318.1%20154.8Q319.3%20150.5%20318.1%20148Q316.9%20145.5%20313.5%20144.1Q312.4%20143.2%20311.8%20143Q311.2%20142.8%20311.2%20142.5Q311.2%20142%20311.5%20141.9Q311.7%20141.8%20312.2%20141.8H354Q354.5%20141.8%20354.7%20141.9Q354.9%20142%20354.9%20142.5Q354.9%20142.8%20354.4%20143.1Q353.9%20143.5%20352.6%20143.9Q350.1%20144.3%20349.5%20145.3Q348.9%20146.4%20349.9%20149.2L393.1%20284.9Q394%20287.5%20395.7%20288.8Q397.3%20290.1%20399.8%20290.4Q400.4%20290.6%20400.7%20290.7Q401%20290.9%20401%20291.4Q401%20291.5%20400.8%20291.8Q400.6%20292.1%20400%20292.1H352.7Q352.3%20292.1%20352%20291.8Q351.7%20291.5%20351.7%20291.4Q351.7%20290.9%20352%20290.8Q352.4%20290.7%20353%20290.6L358.1%20289.8Q360.7%20289.2%20361.4%20287.7Q362%20286.3%20361.1%20283.6L319.8%20153.1L322.2%20147.3L285.4%20273.2Q284.1%20277.6%20285.3%20280.8Q286.5%20284%20289.6%20286.1Q292.6%20288.3%20297.1%20289.7L300.4%20290.6Q301%20290.8%20301.3%20290.9Q301.5%20291.1%20301.5%20291.4Z%22%2F%3E%20%20%3Ccircle%20cx%3D%22256%22%20cy%3D%22348.8%22%20r%3D%2224%22%20fill%3D%22%23d70000%22%2F%3E%3C%2Fsvg%3E">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Snake Arena - Benchmark reprodutível que compara algoritmos de Reinforcement Learning jogando Snake.">
+<meta property="og:description" content="Benchmark reprodutível que compara 14 algoritmos de Reinforcement Learning no Snake, em Keras 3, sob o mesmo protocolo.">
+<meta property="og:url" content="https://voaneves.github.io/snake-arena/">
+<meta property="og:image" content="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/arena_light.png">
+<meta property="og:image:alt" content="Curvas de score por passos de ambiente dos algoritmos de Reinforcement Learning">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+:root{
+  --surface:#f4ead4;
+  --surface-alt:#e8dec5;
+  --text:#0a0a0a;
+  --muted:#4a4437;
+  --link:#b80000;
+  --focus:#b80000;
+  --btn-primary-fill:#0a0a0a;
+  --btn-primary-text:#f4ead4;
+  --btn-primary-signal:#ff3838;
+  --btn-secondary-fill:#f4ead4;
+  --btn-secondary-text:#0a0a0a;
+  --btn-secondary-border:#0a0a0a;
+  --btn-command-prompt:#b80000;
+  --logo-ink:#0a0a0a;
+  --logo-paper:#f4ead4;
+  --logo-ring:#0a0a0a;
+  --logo-signal:#d70000;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  color-scheme:light dark;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+  --surface:#121110;
+    --surface-alt:#1c1a17;
+    --text:#f4ead4;
+    --muted:#b8ae98;
+    --link:#ff5a5a;
+    --focus:#ff5a5a;
+    --btn-primary-fill:#e8dec5;
+    --btn-primary-text:#0a0a0a;
+    --btn-primary-signal:#b80000;
+    --btn-secondary-fill:#1c1a17;
+    --btn-secondary-text:#e8dec5;
+    --btn-secondary-border:#8a816f;
+    --btn-command-prompt:#ff5a5a;
+    --logo-ink:#0a0a0a;
+    --logo-paper:#f4ead4;
+    --logo-ring:#e8dec5;
+    --logo-signal:#d70000;
+  }
+}
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{margin:0;background:var(--surface);color:var(--text);font:1.0625rem/1.6 var(--sans)}
+@media (prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
+.skip{position:absolute;left:1rem;top:-4rem;padding:.75rem 1rem;background:var(--btn-primary-fill);color:var(--btn-primary-text);border-radius:4px;font-weight:600;z-index:10}
+.skip:focus{top:1rem}
+:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+.wrap{width:100%;max-width:60rem;margin:0 auto;padding:0 1rem}
+.hero{padding:4rem 0 3rem;text-align:center}
+.logo{display:block;margin:0 auto 1.5rem;width:7rem;height:7rem}
+.logo-img{display:block;margin:0 auto 1.5rem;max-width:100%;height:auto}
+h1{margin:0;font-size:clamp(2rem,6vw,3.25rem);line-height:1.1;letter-spacing:-.02em}
+.tagline{margin:1rem auto 0;max-width:34rem;font-size:clamp(1.15rem,3.2vw,1.45rem);font-weight:700;line-height:1.35}
+.lead{margin:1rem auto 0;max-width:36rem;color:var(--muted)}
+.actions{display:flex;flex-wrap:wrap;gap:.75rem;justify-content:center;margin:2rem 0 0;padding:0;list-style:none}
+.btn{display:inline-flex;align-items:center;gap:.6rem;min-height:3rem;padding:0 1.25rem;border:1.5px solid transparent;border-radius:4px;font-weight:600;font-size:1rem;line-height:1;text-decoration:none;max-width:100%}
+.btn-primary{background:var(--btn-primary-fill);color:var(--btn-primary-text)}
+.btn-secondary{background:var(--btn-secondary-fill);color:var(--btn-secondary-text);border-color:var(--btn-secondary-border)}
+.btn-command{font-family:var(--mono);font-weight:500;font-size:.9375rem}
+.dot{width:.5rem;height:.5rem;border-radius:50%;background:var(--btn-primary-signal);flex:none}
+.prompt{color:var(--btn-command-prompt)}
+@media (prefers-reduced-motion:no-preference){.btn{transition:transform .15s ease}.btn:hover{transform:translateY(-1px)}}
+section{padding:2.5rem 0}
+h2{margin:0 0 1.25rem;font-size:1.5rem;line-height:1.25;letter-spacing:-.01em}
+.features{display:grid;gap:1rem;margin:0;padding:0;list-style:none;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr))}
+.features li{padding:1.25rem;border-radius:8px;background:var(--surface-alt)}
+.features h3{margin:0 0 .35rem;font-size:1.0625rem}
+.features p{margin:0}
+.shot{margin:0}
+.shot img{display:block;width:100%;height:auto;border-radius:8px;background:var(--surface-alt)}
+.contact{text-align:center}
+.contact p{margin:0 auto 1.25rem;max-width:34rem;color:var(--muted)}
+a{color:var(--link);text-underline-offset:.2em}
+a.btn{text-decoration:none}
+footer{padding:2rem 0 3rem;color:var(--muted);font-size:.9375rem;text-align:center}
+footer p{margin:0}
+@media (max-width:30rem){.hero{padding-top:2.5rem}.btn{width:100%;justify-content:center}.actions{flex-direction:column;align-items:stretch}.actions li{display:flex}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Ir para o conteúdo</a>
+<main id="main">
+  <div class="wrap">
+    <section class="hero" aria-labelledby="name">
+      <svg class="logo" viewBox="0 0 512 512" width="112" height="112" aria-hidden="true" focusable="false">
+  <path fill="var(--logo-ink)" d="M256 8a248 248 0 0 0 0 496Z"/>
+  <path fill="var(--logo-paper)" d="M256 8a248 248 0 0 1 0 496Z"/>
+  <circle cx="256" cy="256" r="248" fill="none" stroke="var(--logo-ring)" stroke-width="16"/>
+  <defs>
+    <clipPath id="vn-hero-l"><rect x="0" y="0" width="256" height="512"/></clipPath>
+    <clipPath id="vn-hero-r"><rect x="256" y="0" width="256" height="512"/></clipPath>
+  </defs>
+  <path fill="var(--logo-paper)" clip-path="url(#vn-hero-l)" d="M197.4 294.4Q187.4 294.4 181.1 291.5Q174.8 288.5 171.1 285.7Q167.5 282.8 166.2 282.8Q165.4 282.8 163.8 284.6Q162.1 286.4 160.2 288.8Q158.3 291.1 156.6 293Q154.9 294.8 154 294.8Q153.4 294.8 152.7 294.3Q152 293.8 151.7 292.9L143.7 246.6Q143.6 246 143.6 245.7Q143.6 245.3 143.9 245.1Q144.2 244.9 144.6 245.1Q145 245.4 145.2 245.9Q154.3 264.2 162.6 274.2Q171 284.3 179.1 288.3Q187.1 292.2 195 292.2Q206.7 292.2 213.6 285.9Q220.6 279.5 220.6 267.2Q220.6 259.7 217.4 253.3Q214.3 246.9 206.9 241.6Q199.5 236.2 186.6 231.5Q169.6 225.5 159.5 218.3Q149.4 211.2 144.9 202.3Q140.4 193.5 140.4 182.6Q140.4 169.9 146.8 160.2Q153.3 150.5 164.6 145Q175.9 139.6 190.4 139.6Q199.3 139.6 205.3 141.8Q211.2 144 214.6 146.2Q218.1 148.4 219.7 148.4Q221.1 148.4 223.9 146.1Q226.7 143.8 229.5 141.5Q232.2 139.2 233.3 139.2Q233.8 139.2 234.2 139.5Q234.7 139.9 234.8 140.7L246.3 186.6Q246.4 187.2 246.3 187.7Q246.3 188.1 245.9 188.3Q245.6 188.3 245.3 188.1Q244.9 187.9 244.7 187.5Q234.9 169.5 226.3 159.6Q217.7 149.6 209.4 145.7Q201.1 141.7 192.2 141.7Q181 141.7 173.7 148.9Q166.5 156.1 166.5 168.8Q166.5 176.7 169.5 183.2Q172.4 189.7 179.6 195.2Q186.8 200.7 199.1 205.1Q216.7 211.6 226.9 218.7Q237.1 225.9 241.4 234.3Q245.7 242.7 245.7 252.8Q245.7 264.4 240 273.9Q234.3 283.3 223.4 288.9Q212.6 294.4 197.4 294.4ZM295.7 234.1H350.4L350.8 236.2H295ZM301.5 291.4Q301.5 291.5 301.3 291.8Q301.1 292.1 300.8 292.1H266.5Q266.1 292.1 265.9 291.8Q265.7 291.6 265.7 291.4Q265.7 290.9 266 290.8Q266.3 290.6 266.6 290.6L270.6 289.4Q274 288.1 277.5 284.4Q281 280.7 283.4 272.8L318.1 154.8Q319.3 150.5 318.1 148Q316.9 145.5 313.5 144.1Q312.4 143.2 311.8 143Q311.2 142.8 311.2 142.5Q311.2 142 311.5 141.9Q311.7 141.8 312.2 141.8H354Q354.5 141.8 354.7 141.9Q354.9 142 354.9 142.5Q354.9 142.8 354.4 143.1Q353.9 143.5 352.6 143.9Q350.1 144.3 349.5 145.3Q348.9 146.4 349.9 149.2L393.1 284.9Q394 287.5 395.7 288.8Q397.3 290.1 399.8 290.4Q400.4 290.6 400.7 290.7Q401 290.9 401 291.4Q401 291.5 400.8 291.8Q400.6 292.1 400 292.1H352.7Q352.3 292.1 352 291.8Q351.7 291.5 351.7 291.4Q351.7 290.9 352 290.8Q352.4 290.7 353 290.6L358.1 289.8Q360.7 289.2 361.4 287.7Q362 286.3 361.1 283.6L319.8 153.1L322.2 147.3L285.4 273.2Q284.1 277.6 285.3 280.8Q286.5 284 289.6 286.1Q292.6 288.3 297.1 289.7L300.4 290.6Q301 290.8 301.3 290.9Q301.5 291.1 301.5 291.4Z"/>
+  <path fill="var(--logo-ink)" clip-path="url(#vn-hero-r)" d="M197.4 294.4Q187.4 294.4 181.1 291.5Q174.8 288.5 171.1 285.7Q167.5 282.8 166.2 282.8Q165.4 282.8 163.8 284.6Q162.1 286.4 160.2 288.8Q158.3 291.1 156.6 293Q154.9 294.8 154 294.8Q153.4 294.8 152.7 294.3Q152 293.8 151.7 292.9L143.7 246.6Q143.6 246 143.6 245.7Q143.6 245.3 143.9 245.1Q144.2 244.9 144.6 245.1Q145 245.4 145.2 245.9Q154.3 264.2 162.6 274.2Q171 284.3 179.1 288.3Q187.1 292.2 195 292.2Q206.7 292.2 213.6 285.9Q220.6 279.5 220.6 267.2Q220.6 259.7 217.4 253.3Q214.3 246.9 206.9 241.6Q199.5 236.2 186.6 231.5Q169.6 225.5 159.5 218.3Q149.4 211.2 144.9 202.3Q140.4 193.5 140.4 182.6Q140.4 169.9 146.8 160.2Q153.3 150.5 164.6 145Q175.9 139.6 190.4 139.6Q199.3 139.6 205.3 141.8Q211.2 144 214.6 146.2Q218.1 148.4 219.7 148.4Q221.1 148.4 223.9 146.1Q226.7 143.8 229.5 141.5Q232.2 139.2 233.3 139.2Q233.8 139.2 234.2 139.5Q234.7 139.9 234.8 140.7L246.3 186.6Q246.4 187.2 246.3 187.7Q246.3 188.1 245.9 188.3Q245.6 188.3 245.3 188.1Q244.9 187.9 244.7 187.5Q234.9 169.5 226.3 159.6Q217.7 149.6 209.4 145.7Q201.1 141.7 192.2 141.7Q181 141.7 173.7 148.9Q166.5 156.1 166.5 168.8Q166.5 176.7 169.5 183.2Q172.4 189.7 179.6 195.2Q186.8 200.7 199.1 205.1Q216.7 211.6 226.9 218.7Q237.1 225.9 241.4 234.3Q245.7 242.7 245.7 252.8Q245.7 264.4 240 273.9Q234.3 283.3 223.4 288.9Q212.6 294.4 197.4 294.4ZM295.7 234.1H350.4L350.8 236.2H295ZM301.5 291.4Q301.5 291.5 301.3 291.8Q301.1 292.1 300.8 292.1H266.5Q266.1 292.1 265.9 291.8Q265.7 291.6 265.7 291.4Q265.7 290.9 266 290.8Q266.3 290.6 266.6 290.6L270.6 289.4Q274 288.1 277.5 284.4Q281 280.7 283.4 272.8L318.1 154.8Q319.3 150.5 318.1 148Q316.9 145.5 313.5 144.1Q312.4 143.2 311.8 143Q311.2 142.8 311.2 142.5Q311.2 142 311.5 141.9Q311.7 141.8 312.2 141.8H354Q354.5 141.8 354.7 141.9Q354.9 142 354.9 142.5Q354.9 142.8 354.4 143.1Q353.9 143.5 352.6 143.9Q350.1 144.3 349.5 145.3Q348.9 146.4 349.9 149.2L393.1 284.9Q394 287.5 395.7 288.8Q397.3 290.1 399.8 290.4Q400.4 290.6 400.7 290.7Q401 290.9 401 291.4Q401 291.5 400.8 291.8Q400.6 292.1 400 292.1H352.7Q352.3 292.1 352 291.8Q351.7 291.5 351.7 291.4Q351.7 290.9 352 290.8Q352.4 290.7 353 290.6L358.1 289.8Q360.7 289.2 361.4 287.7Q362 286.3 361.1 283.6L319.8 153.1L322.2 147.3L285.4 273.2Q284.1 277.6 285.3 280.8Q286.5 284 289.6 286.1Q292.6 288.3 297.1 289.7L300.4 290.6Q301 290.8 301.3 290.9Q301.5 291.1 301.5 291.4Z"/>
+  <circle cx="256" cy="348.8" r="24" fill="var(--logo-signal)"/>
+      </svg>
+      <h1 id="name">Snake Arena</h1>
+      <p class="tagline">Benchmark reprodutível que compara algoritmos de Reinforcement Learning jogando Snake.</p>
+      <p class="lead">Benchmark reprodutível que compara 14 algoritmos de Reinforcement Learning no Snake, em Keras 3, sob o mesmo protocolo.</p>
+      <ul class="actions">
+        <li><a class="btn btn-primary" href="https://github.com/voaneves/snake-arena#resultados"><span class="dot" aria-hidden="true"></span><span>Ver os resultados</span><span aria-hidden="true">&rarr;</span></a></li>
+      </ul>
+    </section>
+    <section aria-labelledby="features-title">
+      <h2 id="features-title">Destaques</h2>
+      <ul class="features">
+        <li><p>14 algoritmos reimplementados em Keras 3, no mesmo ambiente e orçamento de passos.</p></li>
+        <li><p>Avaliação de 1.000 episódios greedy, com piso aleatório medido.</p></li>
+        <li><p>Métrica de score (comida comida), nunca comprimento.</p></li>
+      </ul>
+    </section>
+    <section aria-label="Preview">
+      <figure class="shot"><img src="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/arena_light.png" alt="Curvas de score por passos de ambiente dos algoritmos de Reinforcement Learning" loading="lazy" decoding="async"></figure>
+    </section>
+    <section class="contact" aria-labelledby="hire-title">
+      <h2 id="hire-title">Precisa de algo assim?</h2>
+      <p>Eu crio e entrego projetos como este para equipes. Conte o que você precisa.</p>
+      <a class="btn btn-primary" href="https://voaneves.com/#contato"><span class="dot" aria-hidden="true"></span><span>Vamos conversar</span><span aria-hidden="true">&rarr;</span></a>
+    </section>
+  </div>
+</main>
+<footer>
+  <div class="wrap">
+    <p>Licença MIT. <a href="https://github.com/voaneves/snake-arena">GitHub</a></p>
+  </div>
+</footer>
+</body>
+</html>

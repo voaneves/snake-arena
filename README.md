@@ -1,19 +1,53 @@
-<a name="topo"></a>
+<a id="topo"></a>
 
 <div align="center">
 
-# 🐍 snake-arena
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/logo/logo-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/logo/logo-light.svg" />
+  <img alt="Logo do Snake Arena: disco dividido em tinta e papel com o monograma SA e um ponto vermelho" src="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/logo/logo-light.svg" width="112" height="112" />
+</picture>
 
-**Um benchmark reprodutível de algoritmos de Reinforcement Learning no Snake.**
+<h1>Snake Arena</h1>
 
-Todos em Keras 3. Todos no mesmo ambiente. Todos no mesmo gráfico.
+<p>
+  <strong>Benchmark reprodutível que compara algoritmos de Reinforcement Learning jogando Snake.</strong><br />
+  <sub>14 algoritmos em Keras 3, no mesmo ambiente, orçamento e protocolo</sub>
+</p>
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](LICENSE)
-[![Keras 3](https://img.shields.io/badge/Keras-3.x-D00000?style=for-the-badge&logo=keras&logoColor=white)](https://keras.io/)
-[![TensorFlow](https://img.shields.io/badge/TensorFlow-2.20+-FF6F00?style=for-the-badge&logo=tensorflow&logoColor=white)](https://www.tensorflow.org/)
-[![Status](https://img.shields.io/badge/status-em%20constru%C3%A7%C3%A3o-yellow?style=for-the-badge)](#roteiro)
+<p>
+  <a href="https://voaneves.github.io/snake-arena/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/buttons/landing-dark.svg" /><img alt="Ver a página" src="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/buttons/landing-light.svg" height="40" /></picture></a>
+  <a href="https://github.com/voaneves/snake-arena#resultados"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/buttons/results-dark.svg" /><img alt="Ver os resultados" src="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/buttons/results-light.svg" height="40" /></picture></a>
+</p>
+
+<p><sub>Precisa de algo assim? <a href="https://voaneves.com/#contato"><strong>Vamos conversar →</strong></a></sub></p>
+
+<p>
+  <a href="https://github.com/voaneves/snake-arena/blob/main/LICENSE"><img src="https://img.shields.io/github/license/voaneves/snake-arena?style=flat-square&color=0A0A0A" alt="Licença MIT" /></a>
+  <img src="https://img.shields.io/badge/Keras-3.x-b80000?style=flat-square" alt="Keras 3" />
+  <img src="https://img.shields.io/badge/TensorFlow-2.20%2B-b80000?style=flat-square" alt="TensorFlow 2.20 ou superior" />
+  <a href="#roteiro"><img src="https://img.shields.io/badge/status-em%20constru%C3%A7%C3%A3o-b80000?style=flat-square" alt="Status: em construção" /></a>
+</p>
+
+<p>
+  <a href="#vis%C3%A3o-geral">Visão geral</a> ·
+  <a href="#algoritmos">Algoritmos</a> ·
+  <a href="#resultados">Resultados</a> ·
+  <a href="#como-usar">Como usar</a> ·
+  <a href="#contato">Contato</a>
+</p>
 
 </div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/brand/rule-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/brand/rule-light.svg" />
+  <img alt="" src="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/brand/rule-light.svg" width="100%" />
+</picture>
+
+## Visão geral
+
+Compare algoritmos de Reinforcement Learning no Snake sem asterisco: todos rodam no mesmo ambiente, sob o mesmo orçamento e o mesmo protocolo de avaliação.
 
 > **Estado atual: em construção.** A estrutura e o contrato de comparabilidade estão definidos; os
 > algoritmos estão sendo portados. Este README não contém nenhum número inventado — a tabela de
@@ -22,34 +56,18 @@ Todos em Keras 3. Todos no mesmo ambiente. Todos no mesmo gráfico.
 <p align="center">
   <a href="#resultados">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/arena_dark.png">
-      <img src="assets/arena_light.png" alt="Curvas de score por passos de ambiente dos algoritmos, agrupadas por família: gradiente de política, função de valor, modelo do mundo e busca, e o legado de 2019" width="100%">
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/arena_dark.png">
+      <img src="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/arena_light.png" alt="Curvas de score por passos de ambiente dos algoritmos, agrupadas por família: gradiente de política, função de valor, modelo do mundo e busca, e o legado de 2019" width="100%">
     </picture>
   </a>
 </p>
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/arena_vitorias_dark.png">
-    <img src="assets/arena_vitorias_light.png" alt="Quem fecha o tabuleiro: como terminam os 1.000 episódios de avaliação de cada algoritmo (tabuleiro cheio, colisão ou fome)" width="70%">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/arena_vitorias_dark.png">
+    <img src="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/arena_vitorias_light.png" alt="Quem fecha o tabuleiro: como terminam os 1.000 episódios de avaliação de cada algoritmo (tabuleiro cheio, colisão ou fome)" width="70%">
   </picture>
 </p>
-
----
-
-## Sumário
-
-- [Por que este repositório existe](#por-que)
-- [Relação com os repositórios antigos](#antigos)
-- [O contrato de comparabilidade](#contrato)
-- [Algoritmos](#algoritmos)
-- [Resultados](#resultados)
-- [Estrutura do projeto](#estrutura)
-- [Como usar](#como-usar)
-- [Notas de porte para Keras 3](#keras3)
-- [Referências](#referencias)
-- [Roteiro](#roteiro)
-- [Créditos e licença](#creditos)
 
 ---
 
@@ -163,34 +181,34 @@ orçamento e a mesma API de agente. A bibliografia completa — cada peça, cada
 teste que prova que a implementação faz o que o paper diz — está em
 [`docs/REFERENCIAS.md`](docs/REFERENCIAS.md).
 
-| Algoritmo | Paper | Notebook | Origem | Estado |
-|---|:---:|---|---|---|
-| **PPO** — clipping, GAE(λ), value clipping, early stop por KL | [📎](https://arxiv.org/abs/1707.06347) | `01_ppo.ipynb` | novo, é a referência | ✅ implementado, 19 testes |
-| **DQN** — família unificada: ER/PER, double, dueling, n-step, noisy, C51 | [📎](https://arxiv.org/abs/1312.5602) | `02_dqn.ipynb` | 6 notebooks do `colab-rl` | ✅ implementado, 8 variantes testadas |
-| **Rainbow** — os seis componentes juntos | [📎](https://arxiv.org/abs/1710.02298) | `03_rainbow.ipynb` | novo | ✅ algoritmo próprio, com linha própria na arena |
-| **A2C** — actor-critic síncrono, o controle experimental do PPO | [📎](https://arxiv.org/abs/1602.01783) | `04_a2c.ipynb` | prometido no `colab-rl`, nunca escrito | ✅ implementado, com o `t_max=5` canônico do A3C |
-| **ACER** — Retrace(λ), IS truncado com correção de viés, região de confiança | [📎](https://arxiv.org/abs/1611.01224) | `05_acer.ipynb` | 2 notebooks quebrados | ✅ reescrito e **convergindo** (16,8 em 151k passos) |
-| **AlphaZero** — MCTS sobre o simulador real | [📎](https://arxiv.org/abs/1712.01815) | `06_alphazero.ipynb` | novo | ✅ implementado, e **reconstruído** depois que a primeira execução de 5 M revelou três defeitos somados (§2.27–§2.29): a busca que só confirmava a rede, o alvo de valor que dominava o tronco, e a temperatura que virava rótulo duro. Os onze consertos são o padrão; a versão anterior virou o braço `sem_correcoes` do `93`. Ver [`docs/BUSCA_DEGENERADA.md`](docs/BUSCA_DEGENERADA.md) |
-| **MuZero** — a mesma busca, sobre um modelo aprendido | [📎](https://arxiv.org/abs/1911.08265) | `07_muzero.ipynb` | novo | ✅ implementado; herdou os consertos do §2.27–§2.29 (o `MCTS` é o mesmo objeto, os defeitos eram os mesmos) e ganhou a coluna **com busca** |
-| **ACKTR** — A2C com gradiente natural via K-FAC e região de confiança | [📎](https://arxiv.org/abs/1708.05144) | `08_acktr.ipynb` | 4 notebooks quebrados | ✅ K-FAC em Keras 3, região **calibrada** por padrão, 19 testes de curvatura |
-| **ACEKTR** — ACKTR com EK-FAC: a base do K-FAC, os autovalores **medidos** | [📎](https://arxiv.org/abs/1806.03884) | `12_acektr.ipynb` | novo | ✅ implementado, 21 testes; com a medição desligada é **bit a bit** o ACKTR |
-| **ASINGD** — ACKTR com SINGD: gradiente natural **sem inverter nada**, no espaço de Lie das matrizes de precisão | [📎](https://arxiv.org/abs/2312.05705) | `14_asingd.ipynb` | novo | ✅ implementado, 20 testes; guarda os fatores da inversa (`K Kᵀ ≈ A⁻¹`, `C Cᵀ ≈ G⁻¹`) e os move por multiplicação e subtração — sem Cholesky, sem `eigh`, com `inv_every=1`. Estruturas densa, diagonal (memória de primeira ordem) e triangular; `singd_mode="ikfac"` recupera o K-FAC amortecido a menos de `O(β₁²)` (Teorema 1). Ver [`docs/SINGD.md`](docs/SINGD.md) |
-| **DreamerV3** — modelo do mundo, ator treinado no sonho | [📎](https://arxiv.org/abs/2301.04104) | `09_dreamerv3.ipynb` | novo | ✅ RSSM categórico, symlog, two-hot, 28 testes |
-| **LBC** — controle de comportamento aprendido: mistura de Boltzmann sobre uma população, V-trace, seleção por bandit | [📎](https://arxiv.org/abs/2305.05239) | `10_lbc.ipynb` | novo | ✅ implementado, 48 testes (agente + meta-controlador) |
-| **SOAP** — opções discretas com crença para a frente, vantagem de opção propagada | [📎](https://arxiv.org/abs/2407.18913) | `11_soap.ipynb` | novo | ✅ implementado, 24 testes; com `n_opcoes=1` **é** o PPO, e o teste prova |
-| **MEME** — o Agent57 com sete consertos: bootstrap online com região de confiança, Soft Watkins Q(λ), normalização do erro de TD, mistura cruzada, tronco sem normalização, perda combinada e destilação de política | [📎](https://arxiv.org/abs/2209.07550) | `13_meme.ipynb` | novo | ✅ implementado, 66 testes; arquitetura do Apêndice B inteira — tronco NFNet, as seis features não-visuais, núcleo LSTM e cabeças com `N` conjuntos —, família de 16 políticas `(β_j, γ_j)`, bandit UCB descontado, NGU (episódica + RND) e replay de sequências priorizadas com estado guardado. É o único que roda o tronco dele no braço principal; os desvios estão em [`docs/MEME.md`](docs/MEME.md) §7 |
-| ↳ **ACKTR sem calibrar** — `kl_max` volta a ser alvo nominal | — | `98_acktr_ablacoes.ipynb` (braço `kl_do_paper`) | — | ✅ braço de controle: a mesma semente deu 83,91 e 64,53 em hardwares diferentes |
-| ↳ **Rainbow com a janela de 3** — o `n_steps` canônico do paper | — | `94_rainbow_nstep3.ipynb` | — | ✅ braço de controle: **0,57 contra 65,43**, e 100% dos episódios terminando por fome |
-| ↳ **PPO com o orçamento antigo** — ~2.400 atualizações em vez de ~38.300 | — | `96_ppo_orcamento_esparso.ipynb` | — | ✅ braço de controle da ablação de orçamento |
-| ↳ **A2C com o rollout antigo** — ~610 atualizações em vez de ~1.953 | — | `95_a2c_orcamento_esparso.ipynb` | — | ✅ a mesma ablação com **um** botão só, fora da família PPO |
-| ↳ **PPO com o sexto canal** — a observação passa a ver o relógio da fome | — | `97_ppo_canal_de_fome.ipynb` | — | ⚠️ `comparable=False`: muda a entrada da rede, não divide eixo com as curvas de 5 canais |
-| ↳ **AlphaZero — quanto cada conserto valeu** | — | `93_alphazero_ablacoes.ipynb` | — | 🔬 17 braços que **removem** um conserto do padrão, um por vez, como o `98` faz com o `08`. Três deles removem um mecanismo inteiro (§2.27, §2.28, §2.29) e respondem a pergunta em três execuções; `sem_correcoes` reproduz o agente anterior. Comparar com `06_alphazero` na mesma semente |
-| ↳ **ACKTR — de onde vem o estouro da região de confiança** | — | `98_acktr_ablacoes.ipynb` | — | 🔬 **Resolvido, e a atribuição original estava certa**: as 5 execuções gravadas cobrem 46× de faixa de alvo e dão inclinação log–log de **0,58** — a região de confiança responde, com ganho sublinear de 6×–33×, que é a assinatura da Fisher subestimada. `tools/diag_acktr_kl.py --dos-registros` |
-| ↳ **MuZero — a oscilação e o peso do desenrolar** | — | `92_muzero_ablacoes.ipynb` | — | 🔬 10 braços que **acrescentam** ao padrão, ao contrário do `93`. `unroll5/seed0` terminou em 49,26 com o melhor em 66,05 e a busca estável em 58–60: o professor está bom, o aluno oscila. A hipótese principal é `normaliza_unroll` (§2.31) — sem ela o passo 0 vale 14,5% da perda de política. Comparar com `07_muzero` na mesma semente |
-| ↳ **DreamerV3 — o que sobrou do paper** | — | `91_dreamerv3_ablacoes.ipynb` | — | 🔬 6 braços que **acrescentam** fidelidade ao padrão, como o `92`. Os seis desvios achados contra a implementação de referência levaram a curva de **36,98 para 64,37**; sobraram quatro itens do paper e dois eixos de orçamento. `clip1000` é o único com medida direta: a norma global do gradiente do modelo do mundo fica em **384** contra um limite de **100**, e 100% dos passos batem ([§7.1](docs/DREAMERV3.md)). Comparar com `09_dreamerv3` na mesma semente |
-| ↳ **LBC — a população vale o que custa?** | — | `90_lbc_populacao.ipynb` | — | 🔬 5 braços sobre o eixo de `H`. A execução anterior reduziu `H` ao γ e a população não ficou diversa: as três políticas concordavam no argmax em 31,8% dos estados — o acaso com três ações — e o bandit escolheu "use só π1" em 96% do treino ([§2.12](docs/LBC.md)). Com o `RS` de volta, `H_shaping` testa se o problema era o eixo e não a ideia |
-| ↳ **LBC — a bala de ouro** | — | `89_lbc_bala_de_ouro.ipynb` | — | 🔬 braço único: o alvo do LBC passa a ser a política **paciente** (`indice_alvo=2`, γ = 0,999), com shaping de 0,25 durando 80% do orçamento para que paciência não vire fome, e entropia alvo de 0,05 para permitir determinismo no fim de jogo. É a aposta de fechar o tabuleiro, e o controle dela é o `90` na mesma semente |
-| ↳ **eixo de otimizadores** (primeira ordem) | — | `99_ablacoes.ipynb` | — | ✅ Adam, AdamW, RMSprop, Lion e SGD como ablação medida |
+| Algoritmo | Notebook | Origem | Estado |
+|---|---|---|---|
+| **PPO** — clipping, GAE(λ), value clipping, early stop por KL [📎](https://arxiv.org/abs/1707.06347) | `01_ppo.ipynb` | novo, é a referência | ✅ implementado, 19 testes |
+| **DQN** — família unificada: ER/PER, double, dueling, n-step, noisy, C51 [📎](https://arxiv.org/abs/1312.5602) | `02_dqn.ipynb` | 6 notebooks do `colab-rl` | ✅ implementado, 8 variantes testadas |
+| **Rainbow** — os seis componentes juntos [📎](https://arxiv.org/abs/1710.02298) | `03_rainbow.ipynb` | novo | ✅ algoritmo próprio, com linha própria na arena |
+| **A2C** — actor-critic síncrono, o controle experimental do PPO [📎](https://arxiv.org/abs/1602.01783) | `04_a2c.ipynb` | prometido no `colab-rl`, nunca escrito | ✅ implementado, com o `t_max=5` canônico do A3C |
+| **ACER** — Retrace(λ), IS truncado com correção de viés, região de confiança [📎](https://arxiv.org/abs/1611.01224) | `05_acer.ipynb` | 2 notebooks quebrados | ✅ reescrito e **convergindo** (16,8 em 151k passos) |
+| **AlphaZero** — MCTS sobre o simulador real [📎](https://arxiv.org/abs/1712.01815) | `06_alphazero.ipynb` | novo | ✅ implementado, e **reconstruído** depois que a primeira execução de 5 M revelou três defeitos somados (§2.27–§2.29): a busca que só confirmava a rede, o alvo de valor que dominava o tronco, e a temperatura que virava rótulo duro. Os onze consertos são o padrão; a versão anterior virou o braço `sem_correcoes` do `93`. Ver [`docs/BUSCA_DEGENERADA.md`](docs/BUSCA_DEGENERADA.md) |
+| **MuZero** — a mesma busca, sobre um modelo aprendido [📎](https://arxiv.org/abs/1911.08265) | `07_muzero.ipynb` | novo | ✅ implementado; herdou os consertos do §2.27–§2.29 (o `MCTS` é o mesmo objeto, os defeitos eram os mesmos) e ganhou a coluna **com busca** |
+| **ACKTR** — A2C com gradiente natural via K-FAC e região de confiança [📎](https://arxiv.org/abs/1708.05144) | `08_acktr.ipynb` | 4 notebooks quebrados | ✅ K-FAC em Keras 3, região **calibrada** por padrão, 19 testes de curvatura |
+| **ACEKTR** — ACKTR com EK-FAC: a base do K-FAC, os autovalores **medidos** [📎](https://arxiv.org/abs/1806.03884) | `12_acektr.ipynb` | novo | ✅ implementado, 21 testes; com a medição desligada é **bit a bit** o ACKTR |
+| **ASINGD** — ACKTR com SINGD: gradiente natural **sem inverter nada**, no espaço de Lie das matrizes de precisão [📎](https://arxiv.org/abs/2312.05705) | `14_asingd.ipynb` | novo | ✅ implementado, 20 testes; guarda os fatores da inversa (`K Kᵀ ≈ A⁻¹`, `C Cᵀ ≈ G⁻¹`) e os move por multiplicação e subtração — sem Cholesky, sem `eigh`, com `inv_every=1`. Estruturas densa, diagonal (memória de primeira ordem) e triangular; `singd_mode="ikfac"` recupera o K-FAC amortecido a menos de `O(β₁²)` (Teorema 1). Ver [`docs/SINGD.md`](docs/SINGD.md) |
+| **DreamerV3** — modelo do mundo, ator treinado no sonho [📎](https://arxiv.org/abs/2301.04104) | `09_dreamerv3.ipynb` | novo | ✅ RSSM categórico, symlog, two-hot, 28 testes |
+| **LBC** — controle de comportamento aprendido: mistura de Boltzmann sobre uma população, V-trace, seleção por bandit [📎](https://arxiv.org/abs/2305.05239) | `10_lbc.ipynb` | novo | ✅ implementado, 48 testes (agente + meta-controlador) |
+| **SOAP** — opções discretas com crença para a frente, vantagem de opção propagada [📎](https://arxiv.org/abs/2407.18913) | `11_soap.ipynb` | novo | ✅ implementado, 24 testes; com `n_opcoes=1` **é** o PPO, e o teste prova |
+| **MEME** — o Agent57 com sete consertos: bootstrap online com região de confiança, Soft Watkins Q(λ), normalização do erro de TD, mistura cruzada, tronco sem normalização, perda combinada e destilação de política [📎](https://arxiv.org/abs/2209.07550) | `13_meme.ipynb` | novo | ✅ implementado, 66 testes; arquitetura do Apêndice B inteira — tronco NFNet, as seis features não-visuais, núcleo LSTM e cabeças com `N` conjuntos —, família de 16 políticas `(β_j, γ_j)`, bandit UCB descontado, NGU (episódica + RND) e replay de sequências priorizadas com estado guardado. É o único que roda o tronco dele no braço principal; os desvios estão em [`docs/MEME.md`](docs/MEME.md) §7 |
+| ↳ **ACKTR sem calibrar** — `kl_max` volta a ser alvo nominal | `98_acktr_ablacoes.ipynb` (braço `kl_do_paper`) | — | ✅ braço de controle: a mesma semente deu 83,91 e 64,53 em hardwares diferentes |
+| ↳ **Rainbow com a janela de 3** — o `n_steps` canônico do paper | `94_rainbow_nstep3.ipynb` | — | ✅ braço de controle: **0,57 contra 65,43**, e 100% dos episódios terminando por fome |
+| ↳ **PPO com o orçamento antigo** — ~2.400 atualizações em vez de ~38.300 | `96_ppo_orcamento_esparso.ipynb` | — | ✅ braço de controle da ablação de orçamento |
+| ↳ **A2C com o rollout antigo** — ~610 atualizações em vez de ~1.953 | `95_a2c_orcamento_esparso.ipynb` | — | ✅ a mesma ablação com **um** botão só, fora da família PPO |
+| ↳ **PPO com o sexto canal** — a observação passa a ver o relógio da fome | `97_ppo_canal_de_fome.ipynb` | — | ⚠️ `comparable=False`: muda a entrada da rede, não divide eixo com as curvas de 5 canais |
+| ↳ **AlphaZero — quanto cada conserto valeu** | `93_alphazero_ablacoes.ipynb` | — | 🔬 17 braços que **removem** um conserto do padrão, um por vez, como o `98` faz com o `08`. Três deles removem um mecanismo inteiro (§2.27, §2.28, §2.29) e respondem a pergunta em três execuções; `sem_correcoes` reproduz o agente anterior. Comparar com `06_alphazero` na mesma semente |
+| ↳ **ACKTR — de onde vem o estouro da região de confiança** | `98_acktr_ablacoes.ipynb` | — | 🔬 **Resolvido, e a atribuição original estava certa**: as 5 execuções gravadas cobrem 46× de faixa de alvo e dão inclinação log–log de **0,58** — a região de confiança responde, com ganho sublinear de 6×–33×, que é a assinatura da Fisher subestimada. `tools/diag_acktr_kl.py --dos-registros` |
+| ↳ **MuZero — a oscilação e o peso do desenrolar** | `92_muzero_ablacoes.ipynb` | — | 🔬 10 braços que **acrescentam** ao padrão, ao contrário do `93`. `unroll5/seed0` terminou em 49,26 com o melhor em 66,05 e a busca estável em 58–60: o professor está bom, o aluno oscila. A hipótese principal é `normaliza_unroll` (§2.31) — sem ela o passo 0 vale 14,5% da perda de política. Comparar com `07_muzero` na mesma semente |
+| ↳ **DreamerV3 — o que sobrou do paper** | `91_dreamerv3_ablacoes.ipynb` | — | 🔬 6 braços que **acrescentam** fidelidade ao padrão, como o `92`. Os seis desvios achados contra a implementação de referência levaram a curva de **36,98 para 64,37**; sobraram quatro itens do paper e dois eixos de orçamento. `clip1000` é o único com medida direta: a norma global do gradiente do modelo do mundo fica em **384** contra um limite de **100**, e 100% dos passos batem ([§7.1](docs/DREAMERV3.md)). Comparar com `09_dreamerv3` na mesma semente |
+| ↳ **LBC — a população vale o que custa?** | `90_lbc_populacao.ipynb` | — | 🔬 5 braços sobre o eixo de `H`. A execução anterior reduziu `H` ao γ e a população não ficou diversa: as três políticas concordavam no argmax em 31,8% dos estados — o acaso com três ações — e o bandit escolheu "use só π1" em 96% do treino ([§2.12](docs/LBC.md)). Com o `RS` de volta, `H_shaping` testa se o problema era o eixo e não a ideia |
+| ↳ **LBC — a bala de ouro** | `89_lbc_bala_de_ouro.ipynb` | — | 🔬 braço único: o alvo do LBC passa a ser a política **paciente** (`indice_alvo=2`, γ = 0,999), com shaping de 0,25 durando 80% do orçamento para que paciência não vire fome, e entropia alvo de 0,05 para permitir determinismo no fim de jogo. É a aposta de fechar o tabuleiro, e o controle dela é o `90` na mesma semente |
+| ↳ **eixo de otimizadores** (primeira ordem) | `99_ablacoes.ipynb` | — | ✅ Adam, AdamW, RMSprop, Lion e SGD como ablação medida |
 
 <details>
 <summary><b>Referências completas</b> — e as peças que não têm linha própria na tabela</summary>
@@ -423,21 +441,43 @@ arena; os documentos de ablação reportam **média e desvio**, porque lá a per
 de um efeito e não a ordem de um ranking. Os dois números convivem, e cada documento diz qual
 usa.
 
-| algoritmo | sementes | score (last) | melhor ckpt | com busca | amplitude | horas | tabuleiro cheio |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| SOAP · `resnet_small` | 3 | **85,55** | 89,22 | — | ±0,89 | 0,4 | 72,7% |
-| AlphaZero · `sims32` | 3 | **81,91** | 84,05 | **94,86** (32 sims) | ±2,20 | 7,1 | 67,3% |
-| PPO · `resnet_small` | 3 | **81,50** | 81,98 | — | ±3,45 | 0,9 | 61,4% |
-| ACEKTR · `resnet_small` | 3 | **80,02** | 80,38 | — | ±7,71 | 0,3 | 49,8% |
-| ACKTR · `resnet_small` | 3 | **78,13** | 85,84 | — | ±19,11 | 0,5 | 60,7% |
-| ACER · `resnet_small` | 3 | **77,84** | 85,77 | — | ±14,53 | 1,4 | 13,0% |
-| ASINGD · `resnet_small` | 3 | **74,06** | 74,41 | — | ±15,76 | 0,6 | 11,1% |
-| A2C · `resnet_small` | 3 | **69,61** | 72,94 | — | ±7,72 | 0,3 | 2,2% |
-| Rainbow · `completo` | 3 | **65,43** | 70,51 | — | ±27,01 | 4,0 | 12,0% |
-| MuZero · `unroll5` | 1 | **49,26** | 66,05 | — | — | 6,8 | 0,1% |
-| DQN · `base` | 3 | **47,11** | 51,79 | — | ±2,86 | 1,9 | 0,0% |
-| LBC · `resnet_small` | 1 | **38,82** | 38,82 | — | — | 0,2 | 0,0% |
-| _piso aleatório_ | — | 1,21 | — | — | — | — | 0% |
+### Pontuação por algoritmo
+
+| algoritmo | sementes | score (last) | melhor ckpt |
+|---|---:|---:|---:|
+| SOAP · `resnet_small` | 3 | **85,55** | 89,22 |
+| AlphaZero · `sims32` | 3 | **81,91** | 84,05 |
+| PPO · `resnet_small` | 3 | **81,50** | 81,98 |
+| ACEKTR · `resnet_small` | 3 | **80,02** | 80,38 |
+| ACKTR · `resnet_small` | 3 | **78,13** | 85,84 |
+| ACER · `resnet_small` | 3 | **77,84** | 85,77 |
+| ASINGD · `resnet_small` | 3 | **74,06** | 74,41 |
+| A2C · `resnet_small` | 3 | **69,61** | 72,94 |
+| Rainbow · `completo` | 3 | **65,43** | 70,51 |
+| MuZero · `unroll5` | 1 | **49,26** | 66,05 |
+| DQN · `base` | 3 | **47,11** | 51,79 |
+| LBC · `resnet_small` | 1 | **38,82** | 38,82 |
+| _piso aleatório_ | — | 1,21 | — |
+
+Com busca, o AlphaZero marca **94,86** (32 sims).
+
+### Estabilidade e custo
+
+| algoritmo | amplitude | horas | tabuleiro cheio |
+|---|---:|---:|---:|
+| SOAP · `resnet_small` | ±0,89 | 0,4 | 72,7% |
+| AlphaZero · `sims32` | ±2,20 | 7,1 | 67,3% |
+| PPO · `resnet_small` | ±3,45 | 0,9 | 61,4% |
+| ACEKTR · `resnet_small` | ±7,71 | 0,3 | 49,8% |
+| ACKTR · `resnet_small` | ±19,11 | 0,5 | 60,7% |
+| ACER · `resnet_small` | ±14,53 | 1,4 | 13,0% |
+| ASINGD · `resnet_small` | ±15,76 | 0,6 | 11,1% |
+| A2C · `resnet_small` | ±7,72 | 0,3 | 2,2% |
+| Rainbow · `completo` | ±27,01 | 4,0 | 12,0% |
+| MuZero · `unroll5` | — | 6,8 | 0,1% |
+| DQN · `base` | ±2,86 | 1,9 | 0,0% |
+| LBC · `resnet_small` | — | 0,2 | 0,0% |
+| _piso aleatório_ | — | — | 0% |
 
 Score perfeito no 10×10 é **97**. Dez dos quatorze algoritmos já têm as três sementes na
 régua atual; o **DreamerV3** (36,98) e o **MEME** (12,88) entraram com uma e duas sementes e
@@ -461,7 +501,7 @@ sorteios, então premiaria quem rodou mais sementes em vez de quem é melhor. O 
 `arena_melhores` desenha as três lado a lado, com o intervalo entre sementes; o raciocínio
 inteiro está em [`docs/COMPARABILITY.md`](docs/COMPARABILITY.md).
 
-![os melhores nas suas melhores tentativas](assets/arena_melhores_light.png)
+![os melhores nas suas melhores tentativas](https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/arena_melhores_light.png)
 
 **Três resultados que a tabela sozinha não mostra:**
 
@@ -878,10 +918,19 @@ está em [`docs/PLANO.md`](docs/PLANO.md).
 A bibliografia completa dos trabalhos implementados está em
 [`docs/REFERENCIAS.md`](docs/REFERENCIAS.md).
 
-Licenciado sob a [Licença MIT](LICENSE).
+## Contato
 
-<div align="center">
+<p>
+  <a href="https://voaneves.com/#contato"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/buttons/hire-dark.svg" /><img alt="Vamos conversar" src="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/buttons/hire-light.svg" height="40" /></picture></a>
+  <a href="https://voaneves.com/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/buttons/site-dark.svg" /><img alt="voaneves.com" src="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/buttons/site-light.svg" height="40" /></picture></a>
+</p>
 
-Feito por [**@voaneves**](https://github.com/voaneves) · [LinkedIn](https://linkedin.com/in/voaneves)
+<a href="https://linkedin.com/in/voaneves">LinkedIn</a> · <a href="mailto:victorneves478@gmail.com">E-mail</a>
 
-</div>
+<p align="center">
+  <img alt="VOANEVES mark" src="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/brand/mark-duo.svg" width="32" height="32" />
+</p>
+
+<p align="center"><sub>Licenciado sob a <a href="https://github.com/voaneves/snake-arena/blob/main/LICENSE">Licença MIT</a>.</sub></p>
+
+<p align="center"><sub><a href="#topo">↑ Voltar ao topo</a></sub></p>
