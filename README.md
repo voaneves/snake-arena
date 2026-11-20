@@ -5,7 +5,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/logo/logo-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/logo/logo-light.svg" />
-  <img alt="Logo do Snake Arena: disco dividido em tinta e papel com o monograma SA e um ponto vermelho" src="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/logo/logo-light.svg" width="112" height="112" />
+  <img alt="Logo do Snake Arena: um S desenhado como o caminho de uma cobra, com um ponto vermelho para a comida que os agentes perseguem" src="https://raw.githubusercontent.com/voaneves/snake-arena/main/assets/logo/logo-light.svg" width="112" height="112" />
 </picture>
 
 <h1>Snake Arena</h1>

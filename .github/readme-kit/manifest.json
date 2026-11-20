@@ -7,6 +7,7 @@
   "tagline": "Benchmark reprodutível que compara algoritmos de Reinforcement Learning jogando Snake.",
   "description": "Benchmark reprodutível que compara 14 algoritmos de Reinforcement Learning no Snake, em Keras 3, sob o mesmo protocolo.",
   "logo": {
+    "glyph": "snake",
     "mark": "SA"
   },
   "buttons": [
