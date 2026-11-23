@@ -7,3 +7,4 @@
 *.gif binary
 *.keras binary
 *.npz binary
+*.ipynb linguist-detectable=false
