@@ -25,4 +25,31 @@ declarada: estas sementes rodam em **CPU** (Windows), e as de `dqn/base` rodaram
 
 ## Resultado
 
-Pendente.
+| semente | score (1.000 episódios) | morte por fome |
+|---|---|---|
+| 0 | 30,35 | 1,1% |
+| 1 | 31,67 | 0,0% |
+| 2 | 26,83 | 16,3% |
+
+Média **29,62**, mediana entre sementes 30,35. **A previsão falhou pelo lado de baixo** (limite:
+42). Os "47,11" citados acima são a mediana entre sementes, que é o número da arena; a média de
+`dqn/base` é 46,91. O veredito é o mesmo com qualquer um dos dois.
+
+Código no commit `3187e98` (o `meta["commit"]` saiu `desconhecido` porque o treino rodou sobre
+uma cópia por `git archive`). Cerca de 6 h por semente, três em paralelo.
+
+O orçamento de gradiente é o mesmo nos dois braços: 19.454 atualizações aqui, e os 38.908
+gravados em `dqn/base` são o dobro por causa da contagem dupla corrigida depois daquelas
+execuções (`REVISAO_ALGORITMOS.md` §2.18).
+
+## Descoberto depois de rodar: este braço não reverte a mudança antiga
+
+A tabela e a previsão acima partem de uma premissa errada. Quando `dqn/base_antigo` foi
+treinada (18/08), `target_update` era contado em **passos de ambiente**, não em atualizações de
+gradiente. Com uma atualização a cada 256 passos (4 iterações × 64 ambientes), os 2.000
+nominais davam uma sincronização a cada **8 atualizações**. O braço `base+alvo2000` usa 2.000
+*atualizações*: 250 vezes a defasagem antiga e 8 vezes a atual.
+
+O que ele mostra: com o truncamento corrigido, passar a defasagem de 250 para 2.000
+atualizações derruba o score de cerca de 47 para cerca de 30. O que ele **não** mostra: de onde
+vinham os 57,43. Para isso falta o braço com o truncamento corrigido e defasagem 8.

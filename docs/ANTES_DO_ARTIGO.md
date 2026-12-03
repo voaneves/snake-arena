@@ -168,6 +168,11 @@ diferentes. **Uma ablação de uma variável resolve** — refazer uma semente c
 corrigido e `target_update = 2.000` custa 1,85 h e fecha a pergunta. Enquanto não for feita,
 a redação honesta é "a correção mudou duas coisas e o efeito líquido foi −9,8 pontos".
 
+**Atualização (03/12):** a ablação com `target_update = 2.000` foi rodada em 3 sementes e deu
+29,62 de média, mas **não fecha a pergunta**: o 2.000 antigo era contado em passos de ambiente
+(≈ 8 atualizações de gradiente), então a linha `target_update` da tabela compara unidades
+diferentes. Ver [`ABLACAO_DQN_ALVO.md`](ABLACAO_DQN_ALVO.md).
+
 Vale notar o que isso não é: não é motivo para preferir o número antigo. A execução antiga
 tem um bug de treino documentado e permanece `comparable=False`. Um resultado melhor obtido
 com um bootstrap errado não é um resultado melhor.

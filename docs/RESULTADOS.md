@@ -41,6 +41,7 @@ do próprio controle, na mesma cor, responde outra pergunta.
 | muzero · unroll5_normaliza_unroll | `resnet_small` | 154,608 | 1 | 5,000,192 | **42.70** | 62.59 | — | 1,750,016 | 6.6 | ±0.00 | 63 | 85 | 0.0% |
 | muzero · unroll10+num_simulations32 | `resnet_small` | 154,608 | 1 | 5,000,192 | **42.22** | 54.68 | — | 2,750,464 | 9.7 | ±0.00 | 52 | 75 | 0.0% |
 | lbc · resnet_small | `resnet_small` | 286,896 | 1 | 5,013,504 | **38.82** | 38.82 | — | não chegou | 0.2 | ±0.00 | 44 | 56 | 0.0% |
+| dqn · base+alvo2000 | `resnet_small` | 333,475 | 3 | 5,000,192 | **30.35** | 30.35 | — | não chegou | 6.1 | ±4.84 | 31 | 56 | 0.0% |
 | lbc · resnet_small+H_shaping_bala_de_ouro | `resnet_small` | 286,896 | 1 | 5,013,504 | **28.53** | 28.53 | — | não chegou | 0.9 | ±0.00 | 30 | 48 | 0.0% |
 | lbc · resnet_small+cob0.25+H_shaping+conc49_cobertura_25_epocas2 | `resnet_small` | 286,896 | 3 | 5,013,504 | **27.33** | 27.33 | — | 2,015,232 (1/3) | 0.5 | ±42.33 | 29 | 81 | 0.0% |
 | lbc · resnet_small+cob0.25+H_shaping+conc49_cobertura_25 | `resnet_small` | 286,896 | 3 | 5,013,504 | **16.47** | 44.77 | — | 1,384,448 (2/3) | 0.8 | ±30.74 | 14 | 81 | 0.0% |
