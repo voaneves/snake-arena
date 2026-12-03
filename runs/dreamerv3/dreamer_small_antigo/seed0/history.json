@@ -1,6 +1,6 @@
 {
   "algo": "dreamerv3",
-  "variant": "dreamer_small",
+  "variant": "dreamer_small_antigo",
   "seed": 0,
   "net": "dreamer_small",
   "params": 198403,
@@ -4029,8 +4029,8 @@
     "global_step": 5000192
   },
   "busca": {},
-  "comparable": true,
-  "caveat": "",
+  "comparable": false,
+  "caveat": "Execução arquivada, substituída por `dreamerv3/dreamer_small`. Mantida como registro do 'antes'; não compete.",
   "meta": {
     "python": "3.12.3",
     "platform": "Linux-6.1.176-223.369.amzn2023.x86_64-x86_64-with-glibc2.39",

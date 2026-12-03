@@ -1,6 +1,6 @@
 {
   "algo": "lbc",
-  "variant": "resnet_small+H_shaping+conc49_bala_de_prata",
+  "variant": "resnet_small+H_shaping+conc49_bala_de_prata_antigo",
   "seed": 0,
   "net": "resnet_small",
   "params": 286896,
@@ -4197,8 +4197,8 @@
     "global_step": 3260416
   },
   "busca": {},
-  "comparable": true,
-  "caveat": "",
+  "comparable": false,
+  "caveat": "Execução arquivada, substituída por `lbc/resnet_small+H_shaping+conc49_bala_de_prata`. Mantida como registro do 'antes'; não compete.",
   "meta": {
     "python": "3.12.3",
     "platform": "Linux-6.1.176-223.369.amzn2023.x86_64-x86_64-with-glibc2.39",
