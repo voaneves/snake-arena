@@ -523,3 +523,29 @@ def test_every_published_run_has_an_up_to_date_card():
     assert r.returncode == 0, (
         "há pasta de execução sem model card ou com um desatualizado. "
         "Rode `python tools/model_cards.py`.\n" + r.stdout + r.stderr)
+
+
+def test_model_cards_keeps_card_when_weights_are_absent(tmp_path):
+    """Sem os `.keras` (fora do git): o cartão não é reescrito, mas o resto é conferido."""
+    import shutil
+    import subprocess
+    raiz = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    origem = os.path.join(raiz, "runs", "dqn", "base", "seed0")
+    if not os.path.isdir(origem):
+        pytest.skip("sem `runs/` neste checkout")
+    pasta = tmp_path / "x" / "seed0"
+    pasta.mkdir(parents=True)
+    for nome in ("history.json", "README.md"):
+        shutil.copy(os.path.join(origem, nome), pasta / nome)
+
+    def rodar(*extra):
+        return subprocess.run([sys.executable, os.path.join(raiz, "tools", "model_cards.py"),
+                               str(tmp_path), *extra], capture_output=True, cwd=raiz)
+
+    cartao = pasta / "README.md"
+    original = cartao.read_bytes()
+    assert rodar("--conferir").returncode == 0
+    assert rodar().returncode == 0
+    assert cartao.read_bytes() == original
+    cartao.write_bytes(b"editado a mao\n" + original)
+    assert rodar("--conferir").returncode == 1
