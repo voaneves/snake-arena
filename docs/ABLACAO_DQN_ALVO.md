@@ -53,3 +53,20 @@ nominais davam uma sincronização a cada **8 atualizações**. O braço `base+a
 O que ele mostra: com o truncamento corrigido, passar a defasagem de 250 para 2.000
 atualizações derruba o score de cerca de 47 para cerca de 30. O que ele **não** mostra: de onde
 vinham os 57,43. Para isso falta o braço com o truncamento corrigido e defasagem 8.
+
+## Segundo braço: `dqn/base+alvo8`
+
+Reproduz a defasagem **efetiva** antiga (`target_update = 8` atualizações) com o truncamento
+corrigido. Fora o truncamento e a defasagem, a configuração de `dqn/base_antigo` e a de
+`dqn/base` são iguais. Mesmo protocolo, sementes 0, 1, 2, CPU.
+
+### Previsão, registrada antes de rodar (2026-12-03)
+
+A **mediana** entre sementes (o número da arena) fica em **53 ou mais**: a defasagem curta, e
+não o bug, explica a maior parte da queda de 57,43 para 47,11. A previsão **falha** abaixo de
+53; entre 42 e 53, defasagens 8 e 250 não se distinguem por este critério, e os 57,43 não se
+explicam pela defasagem.
+
+### Resultado
+
+Pendente.
