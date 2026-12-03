@@ -87,13 +87,12 @@ como se as sementes fossem intercambiáveis — é dívida de procedência abert
 resolvido.
 
 **A linha de duas execuções.** `lbc/resnet_small+H_shaping+conc49_bala_de_prata/seed0` foi
-rodado duas vezes com a **mesma** configuração e a **mesma** assinatura, e as duas ficaram
-gravadas: 24,82 pontos às 14:06 e 61,35 às 16:30 de 03/09. Elas dividem a identidade
-`(algo, variant, seed)`, então `load_all` as junta numa curva só e a arena reporta amplitude
-±36,53 onde deveria haver uma execução. Está aqui de propósito, enquanto a causa da
-diferença é investigada: o que a tabela não pode fazer é fingir que a segunda substituiu a
-primeira. `tests/test_record.py::test_every_recorded_run_sits_where_its_identity_says` fica
-vermelho enquanto as duas conviverem — é o teste fazendo o trabalho dele.
+rodado duas vezes com a **mesma** configuração e a **mesma** assinatura: 24,82 pontos às 14:06
+e 61,35 às 16:30 de 03/09. As duas continuam gravadas; desde 2026-12-03 a primeira se
+identifica como `..._bala_de_prata_antigo` com `comparable=False` e não se mistura mais na
+arena. A causa da diferença segue em aberto. O mesmo foi feito com `dreamer_small_antigo` e
+`..._bala_de_ouro_antigo`. Nas três, só `variant`, `comparable` e `caveat` mudaram:
+`config.sufixo_variante` e `meta.artefatos` ficam como foram gravados (exceção à convenção).
 
 ## A fronteira de agosto: por que **todas** as assinaturas mudaram de uma vez
 

@@ -54,7 +54,7 @@
 Compare algoritmos de Reinforcement Learning no Snake sobre o mesmo simulador vetorizado em NumPy, com recompensas alinhadas, orçamento fixo e avaliação determinística.
 
 > [!IMPORTANT]
-> **Status do benchmark:** Todos os **14 algoritmos** estão implementados em Keras 3, cobertos por **1.383 testes automatizados** e **25 notebooks** autocontidos (Colab/Kaggle). **11/14** já contam com as **3 sementes oficiais completas** de 5 M passos; **3/14** (`DreamerV3`, `MuZero` e `LBC`) possuem execuções parciais (`<3` sementes) com as sementes restantes na fila. Todos os números abaixo vêm diretamente de [`docs/RESULTADOS.md`](docs/RESULTADOS.md)[^1] — zero valores inventados.
+> **Status do benchmark:** Todos os **14 algoritmos** estão implementados em Keras 3, cobertos por **1.383 testes automatizados** e **25 notebooks** autocontidos (Colab/Kaggle). **10/14** já contam com as **3 sementes oficiais completas** de 5 M passos; **3/14** (`DreamerV3`, `MuZero` e `LBC`) possuem execuções parciais (`<3` sementes) com as sementes restantes na fila; o `MEME` está fora da arena até a reexecução corrigida ([`docs/MEME.md`](docs/MEME.md) §8). Todos os números abaixo vêm diretamente de [`docs/RESULTADOS.md`](docs/RESULTADOS.md)[^1] — zero valores inventados.
 
 <div align="center">
   <a href="#resultados">
@@ -464,17 +464,17 @@ usa.
 | ASINGD · `resnet_small` | 3 | **74,06** | 74,41 | — | ±15,76 | 0,6 | 11,1% | Completo (3/3) |
 | A2C · `resnet_small` | 3 | **69,61** | 72,94 | — | ±7,72 | 0,3 | 2,2% | Completo (3/3) |
 | Rainbow · `completo` | 3 | **65,43** | 70,51 | — | ±27,01 | 4,0 | 12,0% | Completo (3/3) |
-| DreamerV3 · `dreamer_small` | 2\* | **50,67**\* | 50,93 | — | ±27,39 | 3,9 | 0,0% | Parcial\* (faltam 2) |
+| DreamerV3 · `dreamer_small` | 1 | **64,37** | 64,89 | — | — | 6,1 | 0,0% | Parcial (1/3) |
 | MuZero · `unroll5` | 1 | **49,26** | 66,05 | — | — | 6,8 | 0,1% | Parcial (1/3) |
 | DQN · `base` | 3 | **47,11** | 51,79 | — | ±2,86 | 1,9 | 0,0% | Completo (3/3) |
 | LBC · `resnet_small` | 1 | **38,82** | 38,82 | — | — | 0,2 | 0,0% | Parcial (1/3) |
-| MEME · `nfnet_small` | 3 | **12,84** | 12,84 | — | ±0,77 | 1,1 | 0,0% | Completo (3/3) |
+| MEME · `nfnet_small` | 3 | **12,84** | 12,84 | — | ±0,77 | 1,1 | 0,0% | Fora da arena (histórico) |
 | _piso aleatório_ | — | 1,21 | — | — | — | — | 0% | Baseline |
 
-> \* **Nota sobre o DreamerV3:** `docs/RESULTADOS.md` exibe `2` sementes e `50,67` porque combina a execução legado pré-correção (`36,98`) e a `seed0` pós-correção (`64,37`, detalhada em [`docs/DREAMERV3.md`](docs/DREAMERV3.md)). Na régua oficial atual, `dreamerv3/dreamer_small` tem **1 semente pós-correção (`64,37`)** e faltam 2 sementes.
+> A execução do DreamerV3 anterior às correções (`36,98`) está arquivada em `dreamer_small_antigo` e não compete (detalhes em [`docs/DREAMERV3.md`](docs/DREAMERV3.md)).
 
-Score perfeito no 10×10 é **97**. **Onze dos quatorze** algoritmos já têm as três sementes completas na
-régua atual (incluindo o **MEME** em 3 sementes, com `12,84`). **Três** (`DreamerV3`, `MuZero` e
+Score perfeito no 10×10 é **97**. **Dez dos quatorze** algoritmos já têm as três sementes completas na
+régua atual (o **MEME**, com `12,84`, é histórico e está fora da arena). **Três** (`DreamerV3`, `MuZero` e
 `LBC`) estão com execuções parciais no braço principal (faltam 2 sementes cada): o **MuZero** atingiu
 `49,26` (`66,05` no melhor checkpoint; e `69,73` na ablação `unroll5_apendice_h`), o **LBC**
 marcou `38,82` no braço principal (e `46,16` na ablação de 3 sementes com shaping), e a execução
@@ -885,7 +885,7 @@ acima e a bibliografia divirjam.
 - [x] **13** — ACEKTR: EK-FAC, os autovalores medidos em vez de fatorados
 - [x] **13b** — MEME: o Agent57 com os sete consertos do *Human-level Atari 200x faster*
 - [x] **13c** — ASINGD: SINGD, o gradiente natural que não inverte matriz nenhuma
-- [ ] **14** — **Treinar de verdade**: 3 sementes × orçamento oficial — **11/14 completos**; faltam 2 sementes em `DreamerV3`, `MuZero` e `LBC`
+- [ ] **14** — **Treinar de verdade**: 3 sementes × orçamento oficial — **10/14 completos**; faltam 2 sementes em `DreamerV3`, `MuZero` e `LBC`, e a reexecução do `MEME`
 - [ ] **15** — Modelos exportados, `MODELS.md`, integração com o leaderboard humano
 - [ ] **16** — Verificação final: reprodutibilidade, paridade `.keras` × TFLite, CI (workflow `ci.yml` adicionado)
 

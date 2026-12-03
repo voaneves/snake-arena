@@ -55,7 +55,7 @@
 Compare Reinforcement Learning algorithms playing Snake on a shared NumPy simulator with unified rewards, step budgets, and deterministic evaluation.
 
 > [!IMPORTANT]
-> **Live Benchmark Status:** All **14 RL algorithms** are implemented from scratch in **Keras 3** (`tensorflow` backend), verified by **1,383 automated tests** and **25 self-contained Colab/Kaggle notebooks**. **11 of 14** algorithms have complete **3-seed** official 5M-step benchmarks; **3 of 14** (`DreamerV3`, `MuZero`, `LBC`) hold partial runs (`<3` seeds) awaiting remaining seeds. Every metric below comes straight from [`docs/RESULTADOS.md`](docs/RESULTADOS.md)[^1].
+> **Live Benchmark Status:** All **14 RL algorithms** are implemented from scratch in **Keras 3** (`tensorflow` backend), verified by **1,383 automated tests** and **25 self-contained Colab/Kaggle notebooks**. **10 of 14** algorithms have complete **3-seed** official 5M-step benchmarks; **3 of 14** (`DreamerV3`, `MuZero`, `LBC`) hold partial runs (`<3` seeds) awaiting remaining seeds; `MEME` is out of the arena pending a corrected rerun ([`docs/MEME.md`](docs/MEME.md) §8). Every metric below comes straight from [`docs/RESULTADOS.md`](docs/RESULTADOS.md)[^1].
 
 <p align="center">
   <a href="#results">
@@ -112,14 +112,14 @@ With `n_steps=3` from Hessel et al., Rainbow scores **`0.57`** (worse than maske
 | `asingd · resnet_small` | **3** | **74.06** (±15.76 · 0.6h) | Complete (3/3) |
 | `a2c · resnet_small` | **3** | **69.61** (±7.72 · 0.3h) | Complete (3/3) |
 | `rainbow · completo` | **3** | **65.43** (±27.01 · 12.0% full) | Complete (3/3) |
-| `dreamerv3 · dreamer_small` | **2**\* | **50.67**\* (`64.37` post-fix) | **Partial**\* (2 pending) |
+| `dreamerv3 · dreamer_small` | **1** | **64.37** | **Partial (1/3)** |
 | `muzero · unroll5` | **1** | **49.26** (best 66.05 · 6.8h) | **Partial (1/3)** |
 | `dqn · base` | **3** | **47.11** (±2.86 · 1.9h) | Complete (3/3) |
 | `lbc · resnet_small` | **1** | **38.82** (`46.16` w/ shaping) | **Partial (1/3)** |
-| `meme · nfnet_small` | **3** | **12.84** (±0.77 · 1.1h) | Complete (3/3) |
+| `meme · nfnet_small` | 3 | 12.84 (historical) | **Out of arena** (rerun pending) |
 | *Random floor (masked)* | 5 | **1.21** (±0.06) | Baseline |
 
-> \* **DreamerV3 Nuance:** `docs/RESULTADOS.md` aggregates `2` runs under `dreamer_small` (`36.98` pre-fix `seed0` + **`64.37`** post-fix `seed0`). On the current post-fix baseline ([`docs/DREAMERV3.md`](docs/DREAMERV3.md)), `DreamerV3` has **1 post-fix seed (`64.37`)** with 2 remaining. Parameter counts, wall-clock hours, and best-checkpoint tables live in [`docs/RESULTADOS.md`](docs/RESULTADOS.md).
+> The pre-fix DreamerV3 run (`36.98`) is archived in `dreamer_small_antigo` and does not compete ([`docs/DREAMERV3.md`](docs/DREAMERV3.md)). Parameter counts, wall-clock hours, and best-checkpoint tables live in [`docs/RESULTADOS.md`](docs/RESULTADOS.md).
 
 <p align="center">
   <picture>

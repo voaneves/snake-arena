@@ -1,9 +1,9 @@
-# lbc/resnet_small+H_shaping+conc49_bala_de_prata/seed0
+# lbc/resnet_small+H_shaping+conc49_bala_de_prata_antigo/seed0
 
 | | |
 |---|---|
 | Algoritmo | `lbc` |
-| Variante | `resnet_small+H_shaping+conc49_bala_de_prata` |
+| Variante | `resnet_small+H_shaping+conc49_bala_de_prata_antigo` |
 | Semente | `0` |
 | Rede | `resnet_small` · 286.896 parâmetros |
 | Passos de ambiente | 5.013.504 de 5.000.000 |
@@ -14,6 +14,8 @@
 * **`best`** — o melhor checkpoint da curva — **40.07** de score médio · 0.0% de tabuleiros cheios · mediana 43 · 1000 episódios
 
 Protocolo: 1000 episódios, semente 123, greedy, tabuleiro 10×10, sem filtro de segurança. O máximo possível no tabuleiro é 97.
+
+> **Fora da arena, por declaração.** Execução arquivada, substituída por `lbc/resnet_small+H_shaping+conc49_bala_de_prata`. Mantida como registro do 'antes'; não compete.
 
 ## O que tem nesta pasta
 
@@ -33,7 +35,7 @@ modelos/
 Da raiz do repositório, com esta pasta no lugar:
 
 ```bash
-python tools/reavaliar.py runs/lbc/resnet_small+H_shaping+conc49_bala_de_prata/seed0
+python tools/reavaliar.py runs/lbc/resnet_small+H_shaping+conc49_bala_de_prata_antigo/seed0
 ```
 
 O script reconstrói o agente a partir do `config` gravado aqui, carrega `modelos/last.keras` e roda o mesmo protocolo. Ele **não** exige igualdade exata quando a máquina é outra: a ordem de soma dos kernels muda os logits na quinta casa, o `argmax` de um passo apertado vira e o episódio inteiro segue outro caminho. Nesse caso o veredito é uma banda de 2·σ/√n — e ele diz qual dos dois regimes está usando.

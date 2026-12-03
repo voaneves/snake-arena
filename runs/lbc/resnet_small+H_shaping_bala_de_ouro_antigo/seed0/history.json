@@ -1,6 +1,6 @@
 {
   "algo": "lbc",
-  "variant": "resnet_small+H_shaping_bala_de_ouro",
+  "variant": "resnet_small+H_shaping_bala_de_ouro_antigo",
   "seed": 0,
   "net": "resnet_small",
   "params": 286896,
@@ -4197,8 +4197,8 @@
     "global_step": 5013504
   },
   "busca": {},
-  "comparable": true,
-  "caveat": "",
+  "comparable": false,
+  "caveat": "Execução arquivada, substituída por `lbc/resnet_small+H_shaping_bala_de_ouro`. Mantida como registro do 'antes'; não compete.",
   "meta": {
     "python": "3.13.15",
     "platform": "Linux-6.6.122+-x86_64-with-glibc2.35",
