@@ -32,6 +32,7 @@ do próprio controle, na mesma cor, responde outra pergunta.
 | dreamerv3 · dreamer_small | `dreamer_small` | 198,403 | 1 | 5,001,216 | **64.37** | 64.89 | — | 1,753,088 | 6.1 | ±0.00 | 69 | 94 | 0.0% |
 | lbc · resnet_small+H_shaping+conc49_bala_de_prata | `resnet_small` | 286,896 | 1 | 5,013,504 | **61.35** | 61.35 | — | 2,015,232 | 0.3 | ±0.00 | 68 | 90 | 0.0% |
 | a2c · resnet_small_esparso | `resnet_small` | 180,464 | 3 | 5,005,312 | **53.60** | 53.60 | — | 4,005,888 | 0.3 | ±7.87 | 59 | 78 | 0.0% |
+| dqn · base+alvo8 | `resnet_small` | 333,475 | 3 | 5,000,192 | **53.39** | 62.86 | — | 2,500,096 | 8.3 | ±31.80 | 56 | 97 | 0.0% |
 | muzero · unroll5 | `resnet_small` | 154,608 | 1 | 5,000,192 | **49.26** | 66.05 | — | 1,500,160 | 6.8 | ±0.00 | 57 | 97 | 0.1% |
 | rainbow · completo+n3+sem_noisy+eps_greedy | `resnet_small` | 662,148 | 1 | 5,000,192 | **49.17** | 49.97 | — | 4,000,000 | 8.0 | ±0.00 | 49 | 90 | 0.0% |
 | dqn · base | `resnet_small` | 333,475 | 3 | 5,000,192 | **47.11** | 51.79 | — | 3,500,032 | 1.9 | ±2.86 | 49 | 89 | 0.0% |

@@ -173,6 +173,11 @@ a redação honesta é "a correção mudou duas coisas e o efeito líquido foi �
 (≈ 8 atualizações de gradiente), então a linha `target_update` da tabela compara unidades
 diferentes. Ver [`ABLACAO_DQN_ALVO.md`](ABLACAO_DQN_ALVO.md).
 
+**Atualização (04/12):** o braço com truncamento corrigido e defasagem 8 deu 31,06, 53,39 e
+62,86 (mediana 53,39). A faixa é larga demais para atribuir a queda com 3 sementes. A queda da
+morte por fome (34,3% → 2,2%) também não pode mais ser creditada só à correção: com defasagem 8
+ela fica entre 7% e 28%.
+
 Vale notar o que isso não é: não é motivo para preferir o número antigo. A execução antiga
 tem um bug de treino documentado e permanece `comparable=False`. Um resultado melhor obtido
 com um bootstrap errado não é um resultado melhor.

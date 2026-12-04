@@ -54,6 +54,7 @@ todos os notebooks sem tocar em um único número.
 | alphazero/sims32_sem_correcoes/seed0 | `03504eb9b222dcf6` | — | 7,54 | — |
 | dqn/base/seed{0,1,2} | `75aa8ceb896d2cbc` | 38.908 | 1,85 | 0,17 |
 | dqn/base+alvo2000/seed{0,1,2} | — (commit `3187e98`) | 19.454 | 6,12 | 1,13 |
+| dqn/base+alvo8/seed{0,1,2} | — (commit `70a8a69`) | 19.454 | 8,34 | 1,54 |
 | dqn/base_antigo/seed0 | — | — | 2,35 | — |
 | lbc/resnet_small/seed0 | `3c00ec03887e3d23` | 3.524 | 0,16 | 0,16 |
 | lbc/resnet_small+H_shaping/seed0 | `f0315ec8b316f379` | 9.523 | 0,22 | 0,08 |
