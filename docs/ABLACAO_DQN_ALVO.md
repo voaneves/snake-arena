@@ -69,4 +69,28 @@ explicam pela defasagem.
 
 ### Resultado
 
-Pendente.
+| semente | score (1.000 episódios) | morte por fome |
+|---|---|---|
+| 0 | 31,06 | 26,2% |
+| 1 | 53,39 | 7,0% |
+| 2 | 62,86 | 27,8% |
+
+Mediana **53,39**, média 49,10. Pelo critério registrado (mediana ≥ 53) a previsão **se
+sustenta, por 0,39 ponto**. Não é evidência forte: as sementes vão de 31 a 63, e a média fica a
+2,2 pontos da média de `dqn/base` (46,91). Com n=3 não dá para afirmar que a defasagem curta
+explica os 57,43; dá para dizer que ela produz resultados nessa faixa em duas de três sementes,
+com variância muito maior que a de defasagem 250.
+
+A semente 2 encheu o tabuleiro em 7 dos 1.000 episódios (0,7%); em `dqn/base` nenhuma semente
+fez isso (máximo 89 de 97).
+
+O score do último passo também oscila muito: a semente 2 marcava 43,46 na avaliação de
+4,75 M passos e 62,86 na de 5 M.
+
+Mesmo orçamento (19.454 atualizações), código do mesmo pacote do braço anterior, CPU, cerca de
+8,3 h por semente com três em paralelo.
+
+**Observação posterior, não prevista:** com o truncamento corrigido, a defasagem 8 ainda
+termina de 7% a 28% dos episódios por fome (contra 0% a 4% em `dqn/base`). Os 34,3% de
+`dqn/base_antigo` tinham sido atribuídos ao bug; parte disso pode vir da defasagem. A
+comparação não isola essa causa (muda também a plataforma), então fica como hipótese.
