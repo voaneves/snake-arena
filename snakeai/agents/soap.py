@@ -94,7 +94,19 @@ from .base import AgentBase, BaseConfig
 from .ppo import variancia_explicada
 
 __all__ = ["SOAPConfig", "SOAP", "PoliticaComOpcoes", "gae_de_opcoes",
-           "vantagem_de_opcao"]
+           "vantagem_de_opcao", "espelha"]
+
+
+# --------------------------------------------------------------------- simetria
+def espelha(obs):
+    """Reflete a observação esquerda↔direita — a simetria que a rotação egocêntrica deixa.
+
+    A observação já vem com a cobra olhando para cima, então o que sobra das oito simetrias
+    do tabuleiro é o espelho. O estado espelhado é um estado legítimo do jogo, e nele a ação
+    relativa troca de lado: `0` (esquerda) ↔ `2` (direita), `1` (reto) fica. Quem consome
+    este tensor tem que inverter o eixo das ações junto. `(B, linhas, colunas, canais)`.
+    """
+    return tf.reverse(obs, axis=[2])
 
 
 # ------------------------------------------------------------------ estimadores
@@ -267,6 +279,16 @@ class SOAPConfig(BaseConfig):
     #: execução que o gira ganha marca própria na variante.
     ent_opcao_coef: float = 0.0
 
+    #: Regularização por simetria de espelho, no desenho do DrAC (Raileanu et al., 2020,
+    #: arXiv:2006.13649): `KL(π(·|s) ‖ π(·|espelho(s)))` com as ações trocadas, mais o
+    #: erro quadrático do crítico entre os dois, com o lado original **sem gradiente**. O
+    #: termo do PPO não muda — o dado espelhado nunca entra na razão, que é o que enviesaria
+    #: o clipping. **Zero por padrão**: com zero, nada é calculado.
+    espelho_coef: float = 0.0
+    #: Fração de cada minilote que passa pela rede também espelhada. É o custo extra de
+    #: computação do termo; o minilote já é embaralhado, então é uma amostra aleatória.
+    espelho_frac: float = 0.25
+
     max_grad_norm: float = 0.5
     lr_start: float = 3e-4
     lr_end: float = 5e-5
@@ -284,6 +306,8 @@ class SOAPConfig(BaseConfig):
         super().__post_init__()
         if self.n_opcoes < 1:
             raise ValueError("n_opcoes precisa ser pelo menos 1")
+        if self.espelho_coef < 0 or not 0 < self.espelho_frac <= 1:
+            raise ValueError("espelho_coef >= 0 e 0 < espelho_frac <= 1")
         if self.canal_fome and self.comparable:
             raise ValueError(
                 "canal_fome=True muda a observação de 5 para 6 canais e portanto a "
@@ -329,6 +353,10 @@ class SOAP(AgentBase):
             marcas.append(f"op{cfg.n_opcoes}")
         if cfg.ent_opcao_coef:
             marcas.append(f"entz{cfg.ent_opcao_coef:g}")
+        if cfg.espelho_coef:
+            marcas.append(f"esp{cfg.espelho_coef:g}")
+            if cfg.espelho_frac != type(cfg).espelho_frac:
+                marcas.append(f"espf{cfg.espelho_frac:g}")
         return "+".join([cfg.net] + marcas)
 
     def _novo_otimizador(self):
@@ -499,7 +527,8 @@ class SOAP(AgentBase):
     @staticmethod
     @tf.function(reduce_retracing=True)
     def _train_step(model, optimizer, obs, mask, act, zeta, alpha, p_velho, goa, v_alvo,
-                    clip_eps, vf_coef, ent_coef, ent_opcao_coef):
+                    clip_eps, vf_coef, ent_coef, ent_opcao_coef,
+                    espelho_coef=0.0, n_espelho=0):
         """Um passo de gradiente sobre a política conjunta `p_Θ(a, z'|s, z)`."""
         mask3 = tf.expand_dims(mask, 1)
         with tf.GradientTape() as tape:
@@ -546,6 +575,27 @@ class SOAP(AgentBase):
             perda = (pg_loss + vf_coef * v_loss - ent_coef * entropia
                      - ent_opcao_coef * ent_z)
 
+            # `n_espelho` é um inteiro do Python, constante no treino: desligado, o grafo
+            # é exatamente o de antes
+            esp_kl = esp_v = tf.constant(0.0)
+            if n_espelho:
+                la_e, _, valor_e = model(espelha(obs[:n_espelho]), training=True)
+                # desinverte as ações da rede espelhada antes de mascarar com a máscara
+                # original — o mesmo que mascarar com a máscara invertida
+                la_e = tf.where(mask3[:n_espelho], tf.reverse(la_e, axis=[2]),
+                                tf.fill(tf.shape(la_e), MASK_NEG))
+                alvo = tf.stop_gradient(pi_a[:n_espelho])              # (k, Z, A)
+                z_alvo = zeta[:n_espelho]
+                # por opção, ponderado pela crença; a máscara zera as parcelas mortas
+                kl_a = tf.reduce_sum(
+                    alvo * (tf.math.log(alvo + 1e-12)
+                            - tf.math.log(tf.nn.softmax(la_e) + 1e-12)), axis=-1)
+                esp_kl = tf.reduce_mean(tf.reduce_sum(z_alvo * kl_a, axis=-1))
+                esp_v = tf.reduce_mean(tf.reduce_sum(
+                    z_alvo * tf.square(tf.stop_gradient(valor[:n_espelho]) - valor_e),
+                    axis=-1))
+                perda += espelho_coef * (esp_kl + esp_v)
+
         grads = tape.gradient(perda, model.trainable_variables)
         optimizer.apply_gradients(zip(grads, model.trainable_variables))
 
@@ -556,7 +606,7 @@ class SOAP(AgentBase):
             w * (razao - 1.0 - log_razao), axis=[1, 2]))
         clipfrac = tf.reduce_mean(tf.reduce_sum(
             w * tf.cast(tf.abs(razao - 1.0) > clip_eps, tf.float32), axis=[1, 2]))
-        return pg_loss, v_loss, entropia, ent_z, kl, clipfrac
+        return pg_loss, v_loss, entropia, ent_z, kl, clipfrac, esp_kl, esp_v
 
     def update(self, lote):
         cfg = self.cfg
@@ -582,25 +632,30 @@ class SOAP(AgentBase):
                      for v in (cfg.clip_eps, cfg.vf_coef, ent, cfg.ent_opcao_coef)]
 
         mb = max(1, n // cfg.minibatches)
+        n_espelho = max(1, int(mb * cfg.espelho_frac)) if cfg.espelho_coef else 0
+        espelho = tf.constant(cfg.espelho_coef, tf.float32)
         idx = np.arange(n)
         rng = np.random.default_rng(cfg.seed + self.iteration)
-        logs = {"pg": [], "vf": [], "ent": [], "ent_opcao": [], "kl": [], "clipfrac": []}
+        logs = {"pg": [], "vf": [], "ent": [], "ent_opcao": [], "kl": [], "clipfrac": [],
+                "espelho_kl": [], "espelho_v": []}
         parar, epocas, atualizacoes = False, 0, 0
 
         for _ in range(cfg.epochs):
             rng.shuffle(idx)
             for s in range(0, n, mb):
                 sl = tf.convert_to_tensor(idx[s:s + mb])
-                pg, vf, e, ez, kl, cf = self._train_step(
+                pg, vf, e, ez, kl, cf, ek, ev_ = self._train_step(
                     self.model, self.optimizer,
                     *[tf.gather(tensores[k], sl) for k in
                       ("obs", "mask", "act", "zeta", "alpha", "p_velho", "goa",
                        "v_alvo")],
-                    *escalares,
+                    *escalares, espelho, n_espelho,
                 )
                 logs["pg"].append(float(pg)); logs["vf"].append(float(vf))
                 logs["ent"].append(float(e)); logs["ent_opcao"].append(float(ez))
                 logs["kl"].append(float(kl)); logs["clipfrac"].append(float(cf))
+                logs["espelho_kl"].append(float(ek))
+                logs["espelho_v"].append(float(ev_))
                 atualizacoes += 1
                 if float(kl) > cfg.target_kl * 1.5:
                     parar = True

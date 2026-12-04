@@ -203,12 +203,24 @@ todas as opções o valor terminal de uma delas.
 
 ---
 
-## 6. O que ainda não foi medido
+## 6. O que as três sementes oficiais mostraram: colapso
 
-* **Se as opções emergem neste domínio.** A hipótese é que elas se separem por regime —
-  "caçar comida" contra "desenrolar o corpo", ou algo que só o GIF revela. O resultado
-  honesto pode perfeitamente ser o colapso, e aí a leitura é que 106 passos de horizonte de
-  fome não bastam para justificar memória discreta.
+Os registros de `runs/soap/resnet_small` respondem a pergunta da §3, e a resposta é a ruim.
+Nas três sementes, `opcao_divergencia` nunca passa de **0,0051** (saudável: acima de ~0,1),
+`opcao_uso_entropia` não sai de **1,386 = `log 4`** (o uso médio das opções é uniforme) e
+`goa_amplitude` termina entre **0,003 e 0,006**. As quatro sub-políticas são, na prática, a
+mesma. O quarto sintoma não acompanha: `opcao_persistencia` termina em 0,50–0,60, acima de
+`1/Z` — mas a opção mais provável entre sub-políticas iguais não muda o comportamento.
+
+Portanto o resultado de 85,55 **não é evidência a favor de memória discreta**. A diferença
+para o PPO tem que vir do resto: ausência de `vf_clip`, vantagem normalizada sobre o lote
+inteiro, cabeças maiores. Qual delas pesa não foi medido; o controle é `n_opcoes=1`.
+
+## 7. O que ainda não foi medido
+
+* **Se algo faz as opções emergirem.** Com os padrões elas não emergem (§6); o primeiro
+  botão a girar é `ent_opcao_coef`. A fome encerra de 0,2% a 1,7% dos episódios (de 1% a 6%
+  das derrotas), então há pouco a ganhar com memória do relógio neste domínio.
 * **Se `Z = 4` é o número certo.** O paper usa 4 no Atari. Aqui não há razão a priori;
   `n_opcoes` é um eixo de ablação barato.
 * **SOAP contra uma GRU.** A comparação que fecharia a pergunta "memória discreta ou

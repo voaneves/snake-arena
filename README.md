@@ -77,7 +77,7 @@ Most RL Snake repositories compare numbers across mismatched boards, reward scal
 
 ### SOAP Beats PPO Without Seed Overlap
 
-`SOAP` (`85.55` median, `±0.89` spread, **72.7% full boards**) beats `PPO` (`81.50`, `±3.45`, `61.4%` wins) cleanly with zero overlap between individual seeds (`85.12–86.00` vs `<=82.32`). Because `SOAP(n_options=1)` reduces identically to `PPO` in [`tests/test_soap.py`](tests/test_soap.py), discrete latent options isolate memory of the hidden starvation clock (where a 6th hunger channel failed at `comparable=False`).
+`SOAP` (`85.55` median, `±0.89` spread, **72.7% full boards**) beats `PPO` (`81.50`, `±3.45`, `61.4%` wins) cleanly with zero overlap between individual seeds (`85.12–86.00` vs `<=82.32`). The gap is **not** evidence for option memory: the options collapsed in all three seeds (the four sub-policies are indistinguishable and average option usage stays uniform, see [`docs/SOAP.md`](docs/SOAP.md) §6). What causes it has not been isolated.
 
 ### Lookahead Reaches 94.86 / 97 Perfect Score
 

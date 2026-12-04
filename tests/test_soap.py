@@ -22,9 +22,12 @@ os.environ.setdefault("KERAS_BACKEND", "tensorflow")
 
 import numpy as np
 import pytest
+import tensorflow as tf
 
 from snakeai.agents import (SOAP, PoliticaComOpcoes, SOAPConfig, compute_gae,
-                            gae_de_opcoes, vantagem_de_opcao)
+                            gae_de_opcoes, vantagem_de_opcao,
+                            espelha)
+from snakeai.env.vec_snake import VecSnake
 from snakeai.nets import build_option_actor_critic
 from snakeai.plot import ORDEM_ALGORITMOS, cores_por_algoritmo, familia_de
 
@@ -377,3 +380,171 @@ def test_the_gif_advances_a_policy_with_memory():
     espia = Espia()
     quadros, _, _ = quadros_do_episodio(espia, max_steps=20)
     assert espia.chamadas == len(quadros) - 1
+
+
+# ==================================================== a simetria de espelho
+def _jogo_espelhado(env):
+    """O mesmo estado visto no espelho: colunas invertidas e esquerda↔direita trocadas."""
+    outro = VecSnake(env.n, env.b, rng=np.random.default_rng(0))
+    outro.occ = env.occ[:, :, ::-1].copy()
+    for nome in ("head", "food"):
+        p = getattr(env, nome).copy()
+        p[:, 1] = env.b - 1 - p[:, 1]
+        setattr(outro, nome, p)
+    outro.dir = np.array([0, 3, 2, 1], dtype=np.int32)[env.dir]
+    for nome in ("length", "steps", "hunger", "score"):
+        setattr(outro, nome, getattr(env, nome).copy())
+    return outro
+
+
+def test_the_mirrored_observation_is_the_observation_of_the_mirrored_game():
+    """A premissa do regularizador, conferida no ambiente e não por argumento."""
+    env = VecSnake(64, 10, rng=np.random.default_rng(3))
+    env.reset()
+    rng = np.random.default_rng(4)
+    for _ in range(30):
+        outro = _jogo_espelhado(env)
+        obs, mask = env.obs(), env.action_mask()
+        np.testing.assert_array_equal(outro.obs(), espelha(obs).numpy())
+        np.testing.assert_array_equal(outro.action_mask(), mask[:, ::-1])
+        a = (rng.random(64)[:, None] < mask.cumsum(1) / np.maximum(
+            mask.sum(1, keepdims=True), 1)).argmax(1)
+        # as duas pontas andam juntas: a ação espelhada leva ao estado espelhado (a comida
+        # nova é sorteada, então só se compara quem não comeu nem morreu)
+        _, _, r, d, _ = outro.step(2 - a)
+        _, _, r2, d2, _ = env.step(a)
+        np.testing.assert_array_equal(d, d2)
+        np.testing.assert_array_equal(r, r2)
+        quieto = ~d & (r2 == 0)
+        np.testing.assert_array_equal(outro.obs()[quieto],
+                                      espelha(env.obs()).numpy()[quieto])
+
+
+def _passo(ag, coef, n_espelho, obs, mask):
+    B, Z = obs.shape[0], ag.cfg.n_opcoes
+    zeta = np.full((B, Z), 1.0 / Z, np.float32)
+    args = (obs, mask, np.ones(B, np.int32), zeta, np.full(B, 1 / 3, np.float32),
+            np.full((B, Z, Z), 1 / (3 * Z), np.float32), np.zeros((B, Z), np.float32),
+            np.zeros((B, Z), np.float32))
+    return ag._train_step(ag.model, ag.optimizer, *[tf.constant(x) for x in args],
+                          *[tf.constant(v, tf.float32) for v in (0.2, 0.5, 0.0, 0.0)],
+                          tf.constant(coef, tf.float32), n_espelho)
+
+
+def test_the_mirror_term_is_off_at_zero_and_sees_a_one_sided_policy():
+    """Uma rede que sempre prefere um lado discorda de si mesma no espelho."""
+    ag = SOAP(cfg(espelho_coef=0.1))
+    rng = np.random.default_rng(0)
+    obs = rng.random((8, 10, 10, 5)).astype(np.float32) * 4
+    mask = np.ones((8, 3), bool)
+    # torna a rede enviesada para um lado, para o termo ter o que medir
+    pesos = ag.model.get_layer("logits_a_d").get_weights()
+    pesos[1] = np.tile(np.array([3.0, 0.0, -3.0], np.float32), ag.cfg.n_opcoes)
+    ag.model.get_layer("logits_a_d").set_weights(pesos)
+    antes = float(_passo(ag, 0.0, 0, obs, mask)[-2])
+    assert antes == 0.0
+    assert float(_passo(ag, 1.0, 8, obs, mask)[-2]) > 0.5
+
+
+def test_the_mirror_term_pushes_the_policy_towards_equivariance():
+    ag = SOAP(cfg(espelho_coef=1.0, espelho_frac=1.0))
+    ag.optimizer.learning_rate.assign(3e-3)
+    obs = np.random.default_rng(1).random((32, 10, 10, 5)).astype(np.float32)
+    mask = np.ones((32, 3), bool)
+    pesos = ag.model.get_layer("logits_a_d").get_weights()
+    pesos[1] = np.tile(np.array([2.0, 0.0, -2.0], np.float32), ag.cfg.n_opcoes)
+    ag.model.get_layer("logits_a_d").set_weights(pesos)
+    medidas = [float(_passo(ag, 1.0, 32, obs, mask)[-2]) for _ in range(30)]
+    assert medidas[-1] < 0.5 * medidas[0]
+
+
+def _com_vies(ag, vies):
+    """Zera os pesos da última camada das sub-políticas: os logits viram o viés, igual
+    em qualquer estado."""
+    camada = ag.model.get_layer("logits_a_d")
+    nucleo, _ = camada.get_weights()
+    camada.set_weights([np.zeros_like(nucleo),
+                        np.tile(np.array(vies, np.float32), ag.cfg.n_opcoes)])
+
+
+@pytest.mark.parametrize("vies, mascara", [
+    ([1.0, 0.0, -1.0], [True, True, True]),
+    ([1.0, 0.5, -1.0], [True, True, False]),     # máscara assimétrica
+])
+def test_the_mirror_kl_matches_the_hand_computation(vies, mascara):
+    """`KL(π ‖ π espelhada)`: o alvo é a política original, a outra é a mesma rede com as
+    ações trocadas de volta, e as duas usam a máscara do estado original."""
+    ag = SOAP(cfg(espelho_coef=1.0))
+    ag.optimizer.learning_rate.assign(0.0)
+    _com_vies(ag, vies)
+    obs = np.random.default_rng(0).random((4, 10, 10, 5)).astype(np.float32)
+    mask = np.tile(np.array(mascara), (4, 1))
+
+    def softmax(logits):
+        e = np.where(mascara, np.exp(logits), 0.0)
+        return e / e.sum()
+
+    p, q = softmax(np.array(vies)), softmax(np.array(vies[::-1]))
+    vivos = np.array(mascara)
+    esperado = float((p[vivos] * np.log(p[vivos] / q[vivos])).sum())
+    assert float(_passo(ag, 1.0, 4, obs, mask)[-2]) == pytest.approx(esperado, rel=1e-4)
+
+
+def test_a_symmetric_policy_pays_nothing_for_the_mirror():
+    ag = SOAP(cfg(espelho_coef=1.0))
+    ag.optimizer.learning_rate.assign(0.0)
+    _com_vies(ag, [0.7, -0.2, 0.7])
+    # observação igual ao próprio espelho: também o crítico concorda consigo
+    metade = np.random.default_rng(0).random((4, 10, 5, 5)).astype(np.float32)
+    obs = np.concatenate([metade, metade[:, :, ::-1]], axis=2)
+    saida = _passo(ag, 1.0, 4, obs, np.ones((4, 3), bool))
+    assert float(saida[-2]) == pytest.approx(0.0, abs=1e-6)
+    assert float(saida[-1]) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_the_mirror_target_receives_no_gradient():
+    """Com a política original como alvo parado, o gradiente do termo só chega pela
+    passada espelhada, e para os logits `(1, 0, -1)` o da ação do meio é exatamente zero
+    (ela tem a mesma probabilidade nas duas pontas): o viés dela não se move. Se o
+    gradiente atravessasse o alvo, ele receberia −0,28 e o Adam o empurraria."""
+    vies = np.array([1.0, 0.0, -1.0], np.float32)
+    ag = SOAP(cfg(espelho_coef=1.0, n_opcoes=1, optimizer="adam"))
+    _com_vies(ag, vies)
+    obs = np.random.default_rng(0).random((4, 10, 10, 5)).astype(np.float32)
+    ag.optimizer.learning_rate.assign(1e-3)
+    camada = ag.model.get_layer("logits_a_d")
+    antes = camada.get_weights()[1].copy()
+    # vantagem zero e entropia zero: só o espelho mexe nas sub-políticas
+    _passo(ag, 1.0, 4, obs, np.ones((4, 3), bool))
+    p = np.exp(vies) / np.exp(vies).sum()
+    # dKL/d(logits espelhados, já desinvertidos) = q − p; no viés da rede, invertido
+    descida = (p - p[::-1])[::-1]
+    andou = camada.get_weights()[1] - antes
+    np.testing.assert_array_equal(np.sign(andou)[[0, 2]], np.sign(descida)[[0, 2]])
+    assert abs(andou[1]) < 1e-5
+
+
+def test_with_the_mirror_off_the_update_is_the_one_without_the_arguments():
+    obs = np.random.default_rng(0).random((8, 10, 10, 5)).astype(np.float32)
+    mask = np.ones((8, 3), bool)
+    a, b = SOAP(cfg()), SOAP(cfg())
+    b.model.set_weights(a.model.get_weights())
+    _passo(a, 0.0, 0, obs, mask)
+    _passo(b, 5.0, 0, obs, mask)          # coeficiente sem amostras não faz nada
+    for x, y in zip(a.model.get_weights(), b.model.get_weights()):
+        np.testing.assert_array_equal(x, y)
+
+
+def test_the_mirror_variant_is_named_and_off_by_default():
+    assert SOAPConfig().espelho_coef == 0.0
+    assert "esp" not in SOAP(cfg()).variant
+    assert SOAP(cfg(espelho_coef=0.1)).variant.endswith("+esp0.1")
+    with pytest.raises(ValueError):
+        cfg(espelho_frac=0.0)
+
+
+def test_a_training_iteration_reports_the_mirror_divergence():
+    ag = SOAP(cfg(espelho_coef=0.1))
+    stats = ag.iterate()
+    assert np.isfinite(stats["espelho_kl"]) and stats["espelho_kl"] >= 0.0
+    assert np.isfinite(stats["espelho_v"]) and stats["espelho_v"] >= 0.0

@@ -17,7 +17,7 @@ from .muzero import MuZero, MuZeroConfig
 from .ppo import PPO, PPOConfig, compute_gae
 from .rainbow import Rainbow, RainbowConfig
 from .soap import (SOAP, PoliticaComOpcoes, SOAPConfig, gae_de_opcoes,
-                   vantagem_de_opcao)
+                   vantagem_de_opcao, espelha)
 
 __all__ = [
     "AgentBase", "BaseConfig",
@@ -37,5 +37,5 @@ __all__ = [
     "MemoriaEpisodica", "h_escala", "h_inversa",
     "MuZero", "MuZeroConfig",
     "Rainbow", "RainbowConfig",
-    "SOAP", "SOAPConfig", "PoliticaComOpcoes", "gae_de_opcoes", "vantagem_de_opcao",
+    "SOAP", "SOAPConfig", "PoliticaComOpcoes", "gae_de_opcoes", "vantagem_de_opcao", "espelha",
 ]

@@ -519,12 +519,10 @@ AlphaZero (83,31). Os três conjuntos não se tocam. A amplitude de ±0,89 é a 
 braços de três sementes do repositório — o próximo é o AlphaZero, com ±2,20 —, e a fração de
 tabuleiros fechados sobe de 61,4% para 72,7%.
 
-O que dá peso ao número é o controle exato: com `n_opcoes=1` o SOAP **é** o PPO, e
-`tests/test_soap.py` prova as três igualdades numericamente. A diferença é atribuível ao
-latente discreto que atravessa os passos — a resposta que o sexto canal da fome tentou dar e
-não deu (ver [`docs/CANAL_DE_FOME.md`](docs/CANAL_DE_FOME.md)). O que a tabela **não** diz é
-se o mérito é da memória ou das opções: falta o braço `11_soap` com `n_opcoes=1` na mesma
-semente, que é o controle de dentro do algoritmo. Ver [`docs/SOAP.md`](docs/SOAP.md) §4.
+A diferença, porém, **não é evidência a favor das opções**: elas colapsaram nas três
+sementes — as quatro sub-políticas são indistinguíveis e o uso médio das opções fica uniforme
+o treino inteiro ([`docs/SOAP.md`](docs/SOAP.md) §6). A causa ainda não foi isolada; o controle é o
+`11_soap` com `n_opcoes=1`, que **é** o PPO na formulação (e `tests/test_soap.py` prova).
 
 O **ACKTR empata com o PPO gastando 1,6% do orçamento de gradiente** — 610 atualizações
 contra 38.273, e 0,51 h contra 0,83 h de parede. O preço é a dispersão: ±19,11 de amplitude

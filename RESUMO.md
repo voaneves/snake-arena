@@ -149,7 +149,7 @@ Algoritmos ──────────┼── Natural ─┼── 12_acekt
     - Exploração aprendida e adaptativa guiada por um bandit UCB não-estacionário sobre uma população de políticas com diferentes horizontes de desconto $\gamma$, atualizadas com V-trace (IMPALA).
 11. **SOAP (Sequential Option Advantage Propagation)** (`11_soap.ipynb`):
     - Arcabouço de opções discretas que calcula a Vantagem de Opção Generalizada (GOA).
-    - **Resultado Campeão**: Resolve a **não-markovianidade do relógio de fome** sem alterar os 5 canais de observação. É o atual **campeão sem busca** da arena, com mediana de **85,55**, menor dispersão ($\pm 0,89$) e recorde de **72,7% de tabuleiros completamente fechados**.
+    - **Resultado Campeão**: É o atual **campeão sem busca** da arena, com mediana de **85,55**, menor dispersão ($\pm 0,89$) e recorde de **72,7% de tabuleiros completamente fechados**. As opções, porém, colapsaram nas três sementes ([`docs/SOAP.md`](docs/SOAP.md) §6): o resultado não vem de memória discreta.
 12. **ACEKTR (ACKTR com EK-FAC)** (`12_acektr.ipynb`):
     - Substitui a aproximação de autovalores em produto tensorial do K-FAC pela **medição empírica direta** dos autovalores da curvatura (Eigenbasis K-FAC), atingindo mediana de **80,02**.
 13. **MEME (Memory-based Exploration / Agent57 200x Faster)** (`13_meme.ipynb`):
@@ -180,7 +180,7 @@ Dados oficiais extraídos dos registros em `runs/`, validados segundo o protocol
 
 ### Principais Conclusões Científicas
 
-1. **Memória de Opções supera Política Reativa Pura**: O SOAP demonstrou superioridade incontestável sobre o PPO. Sua pior semente (85,12) supera a melhor semente do PPO (82,32) e fecha quase três quartos de todas as partidas jogadas (72,7%).
+1. **SOAP supera o PPO, mas não por causa das opções**: elas colapsaram ([`docs/SOAP.md`](docs/SOAP.md) §6), e a causa da diferença ainda não foi isolada. Sua pior semente (85,12) supera a melhor semente do PPO (82,32) e fecha quase três quartos de todas as partidas jogadas (72,7%).
 2. **Planejamento Exato domina o Regime de Poucos Dados**: O AlphaZero atinge 94,86 com busca de 32 simulações, demonstrando que em ambientes de informação perfeita e alta velocidade (~286k passos/s), a busca em árvore sobre o simulador é ordens de grandeza mais eficaz do que aproximar a dinâmica em redes profundas.
 3. **Gradiente Natural (2ª Ordem) é 60× mais eficiente em Gradientes**: ACKTR e ACEKTR igualam o desempenho do PPO usando ~610 passos de gradiente contra ~38.300 do PPO, reduzindo drasticamente a dependência de dados para atualização de pesos.
 4. **Por que o 6º Canal de Fome Fracassa ([`docs/CANAL_DE_FOME.md`](docs/CANAL_DE_FOME.md))**: Tentar tornar a observação markoviana injetando o relógio da fome como um canal visual 2D estático causou queda de 7,8 pontos de score em relação ao baseline de 5 canais. A convolução trata o canal como informação espacial, gerando ruído destrutivo.
