@@ -72,28 +72,42 @@ política com memória seja equivariante.
 * Avaliação a cada 500 k passos, não 250 k, para caber no orçamento de CPU. A avaliação
   final é a do contrato.
 
-## Como rodar
+## Emenda de 2026-12-05, antes de qualquer resultado
 
-Imagem (`Dockerfile`):
+**A rodada em CPU foi interrompida e não conclui nada.** Parou entre 1,65 M e 1,85 M dos 5 M
+passos do braço 1, o primeiro da fila. A única avaliação, a 1,5 M, deu 75,61 / 76,86 / 66,08
+(sementes 0 / 1 / 2). Os checkpoints não são retomados em GPU: misturaria duas máquinas na
+mesma execução.
 
-```dockerfile
-FROM python:3.12-slim
-RUN pip install --no-cache-dir tensorflow-cpu==2.21.0 keras==3.15.1 numpy==2.1.3 matplotlib pillow pytest
-RUN apt-get update -qq && apt-get install -y -qq git
-```
+A fila passa a rodar em GPU, do zero. Mudanças em relação ao que está acima:
+
+* avaliação a cada 250 k passos, o padrão;
+* o termo de espelho já está no commit `0836fb9`: não há mais clone remendado, e o
+  `meta.commit` identifica o código;
+* o controle passa a se chamar `resnet_small_controle` e roda logo depois do braço 1;
+* **braço 4**, `resnet_small+esp0.1_lr0_ent0_r16` (braços 2 e 3 juntos). Previsão: mediana
+  acima da do melhor entre os braços 2 e 3. **Falha** se ficar igual ou abaixo.
+
+O que continua valendo: os limiares, o alvo e a leitura contra o controle. A máquina ainda
+não é a das execuções originais do SOAP.
+
+## Como rodar (Colab ou Kaggle, com GPU)
+
+São 15 execuções (5 braços × 3 sementes). O SOAP padrão levou ~22 min por semente na GPU em
+que foi medido; numa T4 conte com 30 a 60 min cada, de 8 a 15 h ao todo. Numa célula:
 
 ```bash
-docker build -t snake-lab .
-git clone . checkpoints/lab90/base && git -C checkpoints/lab90/base checkout 1575b63
-cp -r checkpoints/lab90/base checkpoints/lab90/esp   # e copiar por cima snakeai/agents/{soap,__init__}.py
-cp tools/treina_braco.py checkpoints/lab90/
-# checkpoints/lab90/fila.json lista os braços (e o clone de cada um); um contêiner por semente
-docker run -d --name lab90_s0 --restart unless-stopped -e OMP_NUM_THREADS=6 -e KMP_BLOCKTIME=0   -v "$PWD/checkpoints/lab90:/lab" snake-lab bash -c   "git config --global --add safe.directory '*'; python -u /lab/treina_braco.py /lab 0 >> /lab/semente0.log 2>&1"
+!git clone https://github.com/voaneves/snake-arena /content/snake-arena   # Kaggle: /kaggle/working/snake-arena
+!mkdir -p /content/drive/MyDrive/lab90                                    # Kaggle: /kaggle/working/lab90
+!cp /content/snake-arena/tools/fila_soap90.json /content/drive/MyDrive/lab90/fila.json
+!for s in 0 1 2; do python -u /content/snake-arena/tools/treina_braco.py /content/drive/MyDrive/lab90 $s --sai; done
 ```
 
-O processo não sai quando a fila acaba (fica esperando trabalho novo): pare com
-`docker stop lab90_s0 lab90_s1 lab90_s2` quando `checkpoints/lab90/feitos/` estiver completo,
-e procure `FALHOU` nos `semente*.log`.
+No Colab, monte o Drive antes (`from google.colab import drive; drive.mount("/content/drive")`).
+Se a sessão cair, rode a mesma célula (sem o `git clone` se a pasta ainda existir): o que
+terminou fica marcado em `feitos/` e o resto retoma do checkpoint. No Kaggle, para continuar
+noutra sessão é preciso copiar a pasta `lab90` da saída anterior para `/kaggle/working`
+antes. Ao fim, procure `FALHOU` na saída e traga `lab90/runs/`.
 
 ## Resultado
 

@@ -1,0 +1,7 @@
+[
+ {"nome": "lr0", "algo": "soap", "config": {"lr_end": 0.0, "ent_coef_end": 0.0, "sufixo_variante": "lr0_ent0"}},
+ {"nome": "controle", "algo": "soap", "config": {"sufixo_variante": "controle"}},
+ {"nome": "lr0_esp", "algo": "soap", "config": {"lr_end": 0.0, "ent_coef_end": 0.0, "espelho_coef": 0.1, "sufixo_variante": "lr0_ent0"}},
+ {"nome": "lr0_r16", "algo": "soap", "config": {"lr_end": 0.0, "ent_coef_end": 0.0, "rollout": 16, "sufixo_variante": "lr0_ent0_r16"}},
+ {"nome": "lr0_esp_r16", "algo": "soap", "config": {"lr_end": 0.0, "ent_coef_end": 0.0, "espelho_coef": 0.1, "rollout": 16, "sufixo_variante": "lr0_ent0_r16"}}
+]

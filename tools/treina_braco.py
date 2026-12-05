@@ -10,7 +10,10 @@ Cada braço roda num subprocesso, com o pacote do diretório `codigo` (um clone 
 repositório): editar a cópia de trabalho não muda um treino em curso, e o `meta.commit`
 sai de verdade. Um treino interrompido é retomado do checkpoint.
 
-    python tools/treina_braco.py <lab> <semente>
+    python tools/treina_braco.py <lab> <semente> [--sai]
+
+Sem `codigo`, o braço usa o próprio repositório deste script. `--sai` encerra quando a fila
+acaba (Colab e Kaggle, onde ficar esperando só queima a cota), com código 1 se algo falhou.
 """
 import json
 import os
@@ -18,10 +21,13 @@ import subprocess
 import sys
 import time
 
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 
 def treina(lab, semente, braco):
-    sys.path.insert(0, os.path.join(lab, braco["codigo"]))
-    os.chdir(os.path.join(lab, braco["codigo"]))  # `meta.commit` vem do git daqui
+    codigo = os.path.join(lab, braco.get("codigo", REPO))
+    sys.path.insert(0, codigo)
+    os.chdir(codigo)  # `meta.commit` vem do git daqui
     os.environ.setdefault("KERAS_BACKEND", "tensorflow")
 
     from snakeai.agents import PPO, SOAP, PPOConfig, SOAPConfig
@@ -39,7 +45,7 @@ def treina(lab, semente, braco):
     agente.train()
 
 
-def principal(lab, semente):
+def principal(lab, semente, sai=False):
     feitos = os.path.join(lab, "feitos")
     os.makedirs(feitos, exist_ok=True)
     falhas = {}
@@ -52,6 +58,8 @@ def principal(lab, semente):
             and falhas.get(b["nome"], 0) < 2
         ]
         if not pendentes:
+            if sai:
+                return 1 if any(n >= 2 for n in falhas.values()) else 0
             time.sleep(600)  # a fila pode ganhar trabalho; sair faria o Docker religar em laço
             continue
         braco = pendentes[0]
@@ -68,8 +76,9 @@ def principal(lab, semente):
 
 if __name__ == "__main__":
     lab, semente = os.path.abspath(sys.argv[1]), int(sys.argv[2])
-    if len(sys.argv) > 3:
+    sai = "--sai" in sys.argv
+    if len(sys.argv) > 3 and not sai:
         with open(os.path.join(lab, "fila.json"), encoding="utf-8") as f:
             treina(lab, semente, next(b for b in json.load(f) if b["nome"] == sys.argv[3]))
     else:
-        principal(lab, semente)
+        sys.exit(principal(lab, semente, sai))
