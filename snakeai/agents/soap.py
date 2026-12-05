@@ -289,6 +289,11 @@ class SOAPConfig(BaseConfig):
     #: computação do termo; o minilote já é embaralhado, então é uma amostra aleatória.
     espelho_frac: float = 0.25
 
+    #: Horizonte, em passos de ambiente, de uma média móvel exponencial dos pesos
+    #: (Polyak). **Só observa**: não toca no treino nem no número oficial; ao fim, a média é
+    #: avaliada no protocolo e vai para `meta["ema"]`. Zero desliga.
+    ema_passos: float = 0.0
+
     max_grad_norm: float = 0.5
     lr_start: float = 3e-4
     lr_end: float = 5e-5
@@ -336,6 +341,10 @@ class SOAP(AgentBase):
             cfg.board_size, cfg.net, n_opcoes=cfg.n_opcoes,
             canais=self.env.n_channels)
         self.optimizer = self._novo_otimizador()
+        self.ema = None
+        if cfg.ema_passos:
+            self.ema = keras.models.clone_model(self.model)
+            self.ema.set_weights(self.model.get_weights())
         self.obs, self.mask = self.env.reset()
         self.rng = np.random.default_rng(cfg.seed + 1)
 
@@ -680,7 +689,23 @@ class SOAP(AgentBase):
     def iterate(self):
         lote, stats = self.collect()
         stats.update(self.update(lote))
+        if self.ema is not None:
+            d = max(0.0, 1.0 - self.cfg.batch_size / self.cfg.ema_passos)
+            self.ema.set_weights([d * m + (1.0 - d) * w for m, w in
+                                  zip(self.ema.get_weights(), self.model.get_weights())])
         return stats
+
+    def modelos_extra(self):
+        return {"ema": self.ema} if self.ema is not None else {}
+
+    def train(self, *args, **kwargs):
+        rec = super().train(*args, **kwargs)
+        if self.ema is not None:
+            st = self.avaliar(politica=self.politica_do_modelo(self.ema))
+            rec.record.meta["ema"] = {**st, "ema_passos": self.cfg.ema_passos}
+            rec.save(skip_validation=True)
+            print(f"[ema] score {st['score_mean']:.2f}", flush=True)
+        return rec
 
 
 def _normaliza(x):

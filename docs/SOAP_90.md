@@ -110,6 +110,15 @@ sentidos.
 Isto é uma ressalva aos braços 2 e 4, escrita antes de qualquer resultado deles: o termo de
 espelho cobra justamente essa consistência durante o treino. As previsões não mudam.
 
+### Coluna extra: média dos pesos
+
+Toda execução da fila mantém também uma média móvel exponencial dos pesos, com horizonte de
+200 k passos (`ema_passos`), que não toca no treino. Ela ataca a oscilação do fim descrita
+acima. Ao final é avaliada no mesmo protocolo e gravada em `meta.ema`, como coluna à parte:
+o número oficial continua sendo o do último passo. **Previsão (2026-12-05):** na mediana
+das três sementes do braço 1, a média dos pesos supera o último passo em 1 ponto ou mais.
+**Falha** se não superar por esse tanto.
+
 ## Como rodar (Colab ou Kaggle, com GPU)
 
 São 15 execuções (5 braços × 3 sementes). O SOAP padrão levou ~22 min por semente na GPU em
