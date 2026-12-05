@@ -334,3 +334,23 @@ def test_the_verdict_explains_the_starvation_case():
               {**resultado["linhas"][1], "score_mean": 14.0,
                "fim_fome": 0.85, "fim_colisao": 0.15}]}
     assert "ciclo" not in format_verdict(normal)
+
+
+def test_mirrored_policy_is_equivariant_and_respects_the_mask():
+    """A média de espelho tem que responder ao tabuleiro espelhado com a ação espelhada."""
+    from snakeai.eval import MASK_NEG, politica_espelhada
+
+    rng = np.random.default_rng(0)
+    obs = rng.random((16, 10, 10, 5)).astype(np.float32)
+    mask = np.ones((16, 3), dtype=bool)
+    mask[::2, 0] = False
+    w = rng.normal(size=(10 * 10 * 5, 3))          # política linear, nada simétrica
+
+    def crua(o, m):
+        return np.where(m, o.reshape(len(o), -1) @ w, MASK_NEG)
+
+    pol = politica_espelhada(crua)
+    a = np.exp(pol(obs, mask))
+    b = np.exp(pol(obs[:, :, ::-1], mask[:, ::-1]))
+    np.testing.assert_allclose(a, b[:, ::-1], atol=1e-5)
+    assert (pol(obs, mask)[~mask] == np.float32(MASK_NEG)).all()

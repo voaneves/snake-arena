@@ -6,9 +6,9 @@ Cada linha de `<lab>/fila.json` é um braço:
 `N` treina, em ordem, os braços que ainda não têm marca de conclusão, e relê a fila entre
 um braço e outro — dá para acrescentar trabalho sem derrubar o que está rodando.
 
-Cada braço roda num subprocesso, com o pacote do diretório `codigo` (um clone do
-repositório): editar a cópia de trabalho não muda um treino em curso, e o `meta.commit`
-sai de verdade. Um treino interrompido é retomado do checkpoint.
+Cada braço roda num subprocesso, com o pacote do diretório `codigo`. Apontando para um
+clone à parte, editar a cópia de trabalho não muda um treino em curso; o `meta.commit` sai
+de verdade. Um treino interrompido é retomado do checkpoint.
 
     python tools/treina_braco.py <lab> <semente> [--sai]
 
