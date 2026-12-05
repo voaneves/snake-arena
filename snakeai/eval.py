@@ -40,6 +40,8 @@ __all__ = [
     "random_baseline",
     "random_policy",
     "keras_policy",
+    "politica_conjugada",
+    "politica_espelhada",
     "apply_safety_filter",
     "verdict",
 ]
@@ -85,6 +87,46 @@ def keras_policy(model, batch_size=None):
         ).numpy()
 
     return politica
+
+
+def politica_conjugada(politica):
+    """A política vista no espelho: espelha o tabuleiro, decide e destroca a ação.
+
+    É o controle da `politica_espelhada`: o jogo é simétrico, então esta tem que pontuar
+    como a original (a menos do ruído da amostra). Se não pontuar, o espelho está errado.
+    """
+    def conjugada(obs, mask):
+        obs, mask = np.asarray(obs), np.asarray(mask)
+        return np.asarray(politica(obs[:, :, ::-1].copy(), mask[:, ::-1].copy()))[:, ::-1]
+
+    return conjugada
+
+
+def politica_espelhada(politica):
+    """Média da política com a do tabuleiro espelhado, com as ações destrocadas.
+
+    A observação é egocêntrica, então o espelho esquerda↔direita é uma simetria exata do
+    jogo (`0` ↔ `2`). Não é busca nem filtro, mas **muda a política avaliada**: o número
+    é uma coluna à parte, não o oficial.
+
+    A média é das probabilidades. Só para políticas sem estado — com memória, os dois lados
+    teriam que carregar crenças próprias.
+    """
+    if hasattr(politica, "apos_passo"):
+        raise ValueError("politica_espelhada só serve para política sem estado")
+
+    def probs(obs, mask):
+        z = np.where(mask, np.asarray(politica(obs, mask), np.float64), -np.inf)
+        e = np.exp(z - z.max(axis=1, keepdims=True))
+        return e / e.sum(axis=1, keepdims=True)
+
+    def espelhada(obs, mask):
+        obs, mask = np.asarray(obs), np.asarray(mask)
+        outro = probs(obs[:, :, ::-1].copy(), mask[:, ::-1].copy())[:, ::-1]
+        media = 0.5 * (probs(obs, mask) + outro)
+        return np.where(mask, np.log(media + 1e-12), MASK_NEG).astype(np.float32)
+
+    return espelhada
 
 
 # ------------------------------------------------------------- filtro de segurança

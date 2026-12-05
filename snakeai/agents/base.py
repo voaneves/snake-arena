@@ -648,8 +648,11 @@ class AgentBase:
         return restaurados
 
     def salvar(self, tag="last"):
-        self.model.save(self._caminho(tag, "keras"))
-        self._salvar_extra(tag)
+        # Grava ao lado e troca no fim: uma sessão que cai no meio da escrita (Drive)
+        # não pode deixar um checkpoint truncado no lugar do bom.
+        tmp = f"{tag}.tmp"
+        self.model.save(self._caminho(tmp, "keras"))
+        self._salvar_extra(tmp)
         estado = {
             "global_step": self.global_step, "episodes": self.episodes,
             "iteration": self.iteration, "history": self.history,
@@ -662,9 +665,13 @@ class AgentBase:
             # `history`, e nenhum dos dois tem o relógio.
             "curva": list(self._rec.record.curve) if self._rec is not None else [],
             "wall_s": round(self._rec.wall_s, 3) if self._rec is not None else 0.0,
+            "atualizacoes": self._atualizacoes,
         }
-        with open(self._caminho(tag, "json"), "w", encoding="utf-8") as f:
+        with open(self._caminho(tmp, "json"), "w", encoding="utf-8") as f:
             json.dump(estado, f, ensure_ascii=False)
+        for ext in ("keras", "npz", "json"):
+            if os.path.exists(self._caminho(tmp, ext)):
+                os.replace(self._caminho(tmp, ext), self._caminho(tag, ext))
 
     #: Como os três arquivos de um checkpoint se chamam dentro de uma pasta de execução —
     #: `modelos/last.keras`, `modelos/last.npz`, `modelos/last.json` — contra o
@@ -738,6 +745,7 @@ class AgentBase:
         self.global_step = estado["global_step"]
         self.episodes = estado["episodes"]
         self.iteration = estado["iteration"]
+        self._atualizacoes = int(estado.get("atualizacoes", 0))
         self.history = estado["history"]
         self.evals = estado.get("evals", [])
         self.baseline = estado.get("baseline")

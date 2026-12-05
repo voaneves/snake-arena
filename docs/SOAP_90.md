@@ -91,19 +91,40 @@ A fila passa a rodar em GPU, do zero. Mudanças em relação ao que está acima:
 O que continua valendo: os limiares, o alvo e a leitura contra o controle. A máquina ainda
 não é a das execuções originais do SOAP.
 
+### O que se mediu antes de rodar: a política tem lado
+
+Nos pesos publicados do PPO (release `v0.1.0-alpha`), sem treino, no protocolo oficial, em CPU
+(`tools/avalia_espelho.py`):
+
+| semente | original | só espelhada | média das duas |
+|---|---|---|---|
+| 0 | 81,50 | 81,50 | 47,34 |
+| 1 | 78,87 | não medida | 44,80 |
+
+A política espelhada pontua igual à original na semente 0, então o espelho é uma simetria
+exata. A média das probabilidades das duas derruba o score em ~34 pontos, e a taxa de
+tabuleiro cheio cai de ~60% para ~3%. A leitura mais provável, não testada, é que a política
+aprende a preencher o tabuleiro girando sempre para o mesmo lado, e a média mistura os dois
+sentidos.
+
+Isto é uma ressalva aos braços 2 e 4, escrita antes de qualquer resultado deles: o termo de
+espelho cobra justamente essa consistência durante o treino. As previsões não mudam.
+
 ## Como rodar (Colab ou Kaggle, com GPU)
 
 São 15 execuções (5 braços × 3 sementes). O SOAP padrão levou ~22 min por semente na GPU em
 que foi medido; numa T4 conte com 30 a 60 min cada, de 8 a 15 h ao todo. Numa célula:
 
-```bash
-!git clone https://github.com/voaneves/snake-arena /content/snake-arena   # Kaggle: /kaggle/working/snake-arena
+```python
+from google.colab import drive; drive.mount("/content/drive")             # só no Colab
+!git clone --branch soap90 https://github.com/voaneves/snake-arena /content/snake-arena   # Kaggle: /kaggle/working/snake-arena
 !mkdir -p /content/drive/MyDrive/lab90                                    # Kaggle: /kaggle/working/lab90
 !cp /content/snake-arena/tools/fila_soap90.json /content/drive/MyDrive/lab90/fila.json
 !for s in 0 1 2; do python -u /content/snake-arena/tools/treina_braco.py /content/drive/MyDrive/lab90 $s --sai; done
 ```
 
-No Colab, monte o Drive antes (`from google.colab import drive; drive.mount("/content/drive")`).
+A tag `soap90` fixa o código: uma sessão retomada dias depois não pode pegar um `main`
+diferente no meio da execução.
 Se a sessão cair, rode a mesma célula (sem o `git clone` se a pasta ainda existir): o que
 terminou fica marcado em `feitos/` e o resto retoma do checkpoint. No Kaggle, para continuar
 noutra sessão é preciso copiar a pasta `lab90` da saída anterior para `/kaggle/working`
