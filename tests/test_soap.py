@@ -548,3 +548,28 @@ def test_a_training_iteration_reports_the_mirror_divergence():
     stats = ag.iterate()
     assert np.isfinite(stats["espelho_kl"]) and stats["espelho_kl"] >= 0.0
     assert np.isfinite(stats["espelho_v"]) and stats["espelho_v"] >= 0.0
+
+
+def test_the_weight_average_only_observes_and_survives_a_resume(tmp_path):
+    def agente(nome, **kw):
+        return SOAP(cfg(total_steps=768, eval_episodes=4, eval_envs=2,
+                        ckpt_dir=str(tmp_path / nome), runs_dir=str(tmp_path / "runs"),
+                        sufixo_variante=nome, **kw))
+
+    sem = agente("sem")
+    sem.train(verbose=False)
+    com = agente("com", ema_passos=1024)
+    inicial = com.ema.get_weights()
+    rec = com.train(verbose=False)
+
+    for a, b in zip(sem.model.get_weights(), com.model.get_weights()):
+        np.testing.assert_allclose(a, b, atol=1e-5)
+    media = com.ema.get_weights()
+    assert any(not np.allclose(a, b) for a, b in zip(media, inicial))
+    assert any(not np.allclose(a, b) for a, b in zip(media, com.model.get_weights()))
+    assert rec.record.meta["ema"]["episodes"] == 4
+
+    outro = agente("com", ema_passos=1024)
+    assert outro.retomar(verbose=False)
+    for a, b in zip(media, outro.ema.get_weights()):
+        np.testing.assert_array_equal(a, b)
